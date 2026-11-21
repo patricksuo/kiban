@@ -15,4 +15,12 @@ menu "kiban"
         help
             The vendor firmware runs the panel at 10 MHz.
 
+    config KIBAN_SD_MAX_FILES
+        int "SD card: files open at the same time"
+        range 1 32
+        default 4
+        help
+            The FAT VFS's max_files for kiban_sd_mount(). Each open file holds a FatFs FIL (about 0.6 KB with
+            long file names) for as long as the card is mounted.
+
 endmenu

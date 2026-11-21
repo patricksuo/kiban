@@ -44,7 +44,7 @@ esp_err_t kiban_sd_mount(const char *mount_point, int max_freq_khz)
     ESP_RETURN_ON_ERROR(sd_config(max_freq_khz, &host, &slot), TAG, "config");
     const esp_vfs_fat_sdmmc_mount_config_t mcfg = {
         .format_if_mount_failed = false,   // never format
-        .max_files = 4,
+        .max_files = CONFIG_KIBAN_SD_MAX_FILES,
         .allocation_unit_size = 0,
     };
     strncpy(s_mount, mount_point, sizeof s_mount - 1);
