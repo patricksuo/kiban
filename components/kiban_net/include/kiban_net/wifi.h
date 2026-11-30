@@ -25,6 +25,12 @@ typedef struct {
     uint8_t authmode;              // wifi_auth_mode_t
 } kiban_wifi_ap_t;
 
+// Optional, early in boot, from the task that will own Wi-Fi: creates everything Wi-Fi keeps until reset (the
+// netif layer and its tcpip task, the default event loop and its task, the station netif and handlers, the driver's
+// own locks through one esp_wifi_init / esp_wifi_deinit) without starting the radio. Created later, these small
+// objects land between Wi-Fi's large transient buffers and stay there, splitting the largest internal block for the
+// rest of the boot (measured on bunko: 61 KB -> 31 KB). Idempotent.
+esp_err_t kiban_wifi_prepare(void);
 esp_err_t kiban_wifi_init(void);   // netif + default event loop + driver, STA mode, started
 esp_err_t kiban_wifi_deinit(void);
 // Blocks until an IP is obtained or all attempts fail. PMF capable, WPA3-SAE (hunting-and-pecking and H2E).
