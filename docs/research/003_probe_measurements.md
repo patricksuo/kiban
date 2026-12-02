@@ -423,3 +423,36 @@ with a 30-min timer; at each wake one gauge sample goes to the product NVS (~1 s
   it clean (user's eyes; 16 partials and 3 fulls in a 30 s session).
 - Rule until understood: **do not mix `FULL_OTP` with `PARTIAL`**; products that use partial refreshes use `FULL`.
   The P2 checks above that looked clean ran these modes in a different order.
+
+## USB attach on battery (found by bunko)
+
+`[measured]` 2026-12-02, bunko's debug console (`chg log`: gauge + charger 0x00–0x3F every 3 s; `vbtest`: steps on the
+USB-Serial/JTAG pad after an unplug, logged to the SD card), macOS host, the Mac's kernel log (`IOAccessoryManager`
+CC state, `cableChangeOccurred`, enumeration of 0x303A).
+- Symptom: awake on battery, a cable plugged back into the Mac did nothing: no charging, no USB device, and nothing
+  in the Mac's log (no CC attach). A deep sleep and POWER wake brought both back.
+- `vbtest` run (device time; the cable was plugged back in right after the unplug):
+
+  | t (ms) | step | USB host seen | gauge | 0x1F | USJ CONF0 |
+  |---|---|---|---|---|---|
+  | 8644 | armed, on USB | yes | 0 mA | 0x00 | 0x00004200 |
+  | 133662 | unplugged (Mac 09:42:18 cable disconnected) | no | −47 mA | 0x80 | 0x00004200 |
+  | 133662–173672 | control: cable back in, pull-up as it is | no | −47…−50 mA | 0x80 | 0x00004200 |
+  | 173672 | D+ pull-up forced off (pad_pull_override = 1, dp_pullup = 0) | no | −50 mA | 0x80 | 0x00004100 |
+  | 174681 | power in (Mac 09:43:00 CC active, cable connected) | no | 0 mA | 0x00 | 0x00004100 |
+  | 174693 | CONF0 written back | no | 0 mA | 0x00 | 0x00004200 |
+  | 179697 | enumerated (Mac 09:43:01), charging | yes | +109 mA | 0x00 | 0x00004200 |
+
+  40 s with the pull-up on: no attach; ~1 s after it went off: attach. The step that would have disabled the whole
+  pad (usb_pad_enable = 0) was not reached.
+- With the override off, `CONF0.dp_pullup` still sets the pull-up: a first fix that only cleared pad_pull_override
+  when VBUS came let the Mac attach (CC active, cable connected) but not enumerate. Writing dp_pullup back to 1 first
+  fixed it.
+- Charger 0x1F bit7: 0x80 with no VBUS, 0x00 with VBUS. It changed with three transitions, each seen at the
+  next 3 s sample: `chg log`'s unplug (0x00 → 0x80, the gauge 0 mA then −55 mA), and `vbtest`'s unplug and power-in
+  above. The rest of 0x1F stayed 0 throughout. Its meaning in the chip is unknown (no datasheet).
+- `[inference]` With D+ pulled to 3.3 V, some board path feeds VBUS, so the host never sees vSafe0V and does not
+  attach; deep sleep cuts the USB pad, which ended it. Not measured (no schematic, no meter on VBUS).
+- Fix (0.4.0): `kiban_power_usb_poll()` every 3 s forces the pull-up off while 0x1F says no VBUS and writes it back
+  when VBUS comes. Checked with bunko: unplug at 12:05:51, plug back, the Mac's CC active at 12:05:55.02 and the
+  device enumerated at 12:05:55.67.
