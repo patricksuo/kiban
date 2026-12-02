@@ -72,7 +72,9 @@ Rollback to the stock layout: write the stock table bytes from the backup to `0x
 
 ## 5. Open questions
 
-1. Does the device's v2.0.65 bootloader really have rollback enabled? (The probe already calls
-   `esp_ota_mark_app_valid_cancel_rollback()`, which is harmless either way; step 5 shows it.)
+1. Does the device's v2.0.65 bootloader really have rollback enabled? **Yes** `[measured 2026-12-03]`: with
+   `CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y` in the app, a slot selected by `esp_ota_set_boot_partition` (state
+   NEW) boots as PENDING_VERIFY; restarted or panicking before `esp_ota_mark_app_valid_cancel_rollback()`, the
+   bootloader marks it ABORTED and boots the other slot.
 2. `assets` filesystem: LittleFS needs the `joltwallet/littlefs` managed component (not in core IDF); FAT with wear
    levelling is in core IDF. LittleFS is the usual choice for power-loss safety.
