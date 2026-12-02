@@ -63,6 +63,17 @@ esp_err_t kiban_charger_dump(uint8_t regs[64])
     return err;
 }
 
+esp_err_t kiban_charger_vbus_present(bool *present)
+{
+    uint8_t v;
+    lock();
+    const esp_err_t err = rd1(0x1F, &v);
+    unlock();
+    ESP_RETURN_ON_ERROR(err, TAG, "0x1F read");
+    *present = !(v & 0x80);
+    return ESP_OK;
+}
+
 // Charging on with HIZ off and the watchdog left disabled; verified by read-back.
 static esp_err_t enable_locked(uint8_t r16)
 {

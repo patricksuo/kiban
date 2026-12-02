@@ -39,6 +39,14 @@ esp_err_t kiban_power_off(uint32_t max_ms);
 // Does not return.
 void kiban_power_off_for(uint32_t seconds) __attribute__((noreturn));
 
+// USB attach on battery. With no VBUS, the USB-Serial/JTAG keeps its D+ pull-up on, and a Type-C host plugged in
+// then never attaches: no CC event, no VBUS, no charging, no USB, until a deep sleep (which cuts the pad) [measured].
+// Forcing the pull-up off made the host attach within ~1 s [measured]. [inference] D+ feeds VBUS through the board,
+// so the host never sees vSafe0V. Call this every few seconds while awake: it reads VBUS (kiban_charger_vbus_present)
+// and forces the D+ pull-up off while there is none, and gives it back to the USB-Serial/JTAG when VBUS comes so the
+// host enumerates. On a read error the pull-up is left as it is. `vbus` may be NULL.
+esp_err_t kiban_power_usb_poll(bool *vbus);
+
 // Deep sleep: wakes through a reset. Does not return.
 void kiban_power_deep_sleep(const kiban_wake_cfg_t *wake) __attribute__((noreturn));
 

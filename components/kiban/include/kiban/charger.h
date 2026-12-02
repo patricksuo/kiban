@@ -41,6 +41,11 @@ typedef struct {
 
 // Reads only the configuration/status registers (not the fault registers, which may clear on read).
 esp_err_t kiban_charger_status(kiban_charger_status_t *out);
+// External power present: 0x1F bit7 reads 1 with no VBUS and 0 with VBUS [measured]: it followed three
+// unplug/plug transitions within one 3 s sample each. Its documented meaning is unknown (no datasheet)
+// [inference: a VBUS-absent status bit]. Unlike the charge current, it also reads "present" with a full cell.
+// Read-only.
+esp_err_t kiban_charger_vbus_present(bool *present);
 // Full 0x00..0x3F dump for diagnostics; may clear latched fault flags.
 esp_err_t kiban_charger_dump(uint8_t regs[64]);
 

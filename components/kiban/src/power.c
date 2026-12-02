@@ -8,6 +8,8 @@
 #include "esp_log.h"
 #include "kiban/audio.h"
 #include "kiban/board.h"
+#include "kiban/charger.h"
+#include "hal/usb_serial_jtag_ll.h"
 #include "kiban/touch.h"
 #include "kiban/epd.h"
 #include "kiban/sdcard.h"
@@ -43,6 +45,29 @@ esp_sleep_wakeup_cause_t kiban_power_light_sleep(const kiban_wake_cfg_t *w)
     for (int i = 0; i < 32; i++)
         if (m & (1u << i)) return (esp_sleep_wakeup_cause_t)i;
     return ESP_SLEEP_WAKEUP_UNDEFINED;
+}
+
+esp_err_t kiban_power_usb_poll(bool *vbus)
+{
+    static int s_forced = -1;   // D+ pull-up forced off: 1 yes, 0 no, -1 not set yet (USJ default: on)
+    bool in;
+    ESP_RETURN_ON_ERROR(kiban_charger_vbus_present(&in), TAG, "vbus");
+    if (vbus) *vbus = in;
+    if (s_forced != !in) {
+        if (in) {
+            // conf0.dp_pullup is used with the override off as well: back to its reset value (1) first, or the host
+            // sees no device [measured]
+            const usb_serial_jtag_pull_override_vals_t dflt = { .dp_pu = true };
+            usb_serial_jtag_ll_phy_enable_pull_override(&dflt);
+            usb_serial_jtag_ll_phy_disable_pull_override();
+        } else {
+            const usb_serial_jtag_pull_override_vals_t off = { 0 };
+            usb_serial_jtag_ll_phy_enable_pull_override(&off);
+        }
+        s_forced = !in;
+        ESP_LOGI(TAG, "VBUS %s: USB D+ pull-up %s", in ? "in" : "out", in ? "on" : "forced off");
+    }
+    return ESP_OK;
 }
 
 void kiban_power_deep_sleep(const kiban_wake_cfg_t *w)
