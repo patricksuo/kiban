@@ -79,7 +79,7 @@ Rollback to the stock layout: write the stock table bytes from the backup to `0x
 2. `assets` filesystem: LittleFS needs the `joltwallet/littlefs` managed component (not in core IDF); FAT with wear
    levelling is in core IDF. LittleFS is the usual choice for power-loss safety.
 
-## 6. Table v2 (chosen by the user 2026-12-03: 4.5 MB app slots)
+## 6. Table v2 (chosen by the user 2026-12-03: 4.5 MB app slots; on the development device since 2026-12-03)
 
 Why: a product updates its UI fonts over Wi-Fi (bunko design 019). With one `assets` copy, a power loss while it is
 rewritten leaves a device with no UI text. v2 keeps two asset slots and switches between them the way the app slots
@@ -157,12 +157,17 @@ The product build that reads `assets_a/b` and the v2 CSV land together (a v1 bui
 2. Write over USB: the table at `0x8000`; **erase `otadata`** (`0xd000`, 8 KiB); the app at `0x40000`; the asset
    slot image (record with `seq` 1 + image) at `assets_a` (`0x940000`); erase the first sector of `assets_b`
    (`0xc98000`). Not written: the bootloader, `vendor_nvs`, `nvs`.
-3. Boot: with `otadata` blank the stock bootloader boots `ota_0` `[to-verify on this device]` (an IDF 5.5 stock
-   bootloader on another ESP32-S3 board did so `[measured, other board]`).
+3. Boot: with `otadata` blank the stock bootloader boots `ota_0` `[measured 2026-12-03]`.
 4. Checks, in this order: running `ota_0`; settings in `nvs` still there; asset slot A chosen. Then, **first**, the
    rollback test of §5 Q1 again starting from blank `otadata` (the one state the 2026-12-03 measurement did not
    cover): write `ota_1`, select it, boot it unconfirmed, restart → `ota_0` must come back. Only then one confirmed
    app update to `ota_1` and back, and one asset update to slot B.
+
+Done on the development device 2026-12-03 with bunko `[measured]`: from blank `otadata` it booted `ota_0`, settings in
+`nvs` intact, slot A chosen; `ota_1` selected and left unconfirmed → `PENDING_VERIFY`, then `ABORTED` and back on
+`ota_0`; `ota_1` selected and confirmed → `VALID`, then `ota_0` selected back → `VALID`. Asset slots: B with `seq` 2
+chosen over A; B with `seq` 3 and one byte flipped in a file → "file CRC", A used; B's record erased → A. Checking
+the chosen image (directory and every file's CRC, 2.16 MB) takes 124 ms at boot.
 
 Why `otadata` is erased: its entries point at slots by index, and the old `ota_1` entry (possibly `ABORTED`) would
 then describe a region that now holds other bytes. Blank is the state the stock bootloader handles from new.
