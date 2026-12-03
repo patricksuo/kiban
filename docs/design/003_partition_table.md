@@ -1,7 +1,7 @@
 # 003 · Partition table for kiban products (D1)
 
 Status: v1 **applied to the device** (2026-11-18; checks in research/003 "Partition table v1"). Decision D1 (design/002 §6): products
-get their own partition table with a product-owned NVS; the stock bootloader stays. v2 (§6, two asset slots) is a draft.
+get their own partition table with a product-owned NVS; the stock bootloader stays. v2 (§6, two asset slots) is chosen.
 
 ## 1. Constraints
 
@@ -79,7 +79,7 @@ Rollback to the stock layout: write the stock table bytes from the backup to `0x
 2. `assets` filesystem: LittleFS needs the `joltwallet/littlefs` managed component (not in core IDF); FAT with wear
    levelling is in core IDF. LittleFS is the usual choice for power-loss safety.
 
-## 6. Table v2 (draft, 2026-12-03, not applied)
+## 6. Table v2 (chosen by the user 2026-12-03: 4.5 MB app slots)
 
 Why: a product updates its UI fonts over Wi-Fi (bunko design 019). With one `assets` copy, a power loss while it is
 rewritten leaves a device with no UI text. v2 keeps two asset slots and switches between them the way the app slots
@@ -110,7 +110,8 @@ address, `coredump`. Sizes against today's contents:
 | `assets_a` / `assets_b` | 3,424 KiB (4 KiB slot record + 3,420 KiB image) | bunko UI fonts 2,130 KiB (24 + 32 px, JA/SC/TC/Latin) `[measured]` | 1,290 KiB, about one more pack size |
 
 The alternative split, 5 MiB apps with 2,912 KiB asset slots, leaves the fonts 778 KiB (27%): not one more size.
-Fonts compiled into the app are not an option (products keep fonts out of the image).
+Fonts compiled into the app are not an option (products keep fonts out of the image). A device coming from the stock
+or a third-party firmware gets v2 with its first kiban-product install (over USB; the full table is written then).
 
 ### 6.1 Asset slot format
 
