@@ -1,7 +1,7 @@
 # 003 · Partition table for kiban products (D1)
 
-Status: **applied to the device** (2026-11-18; checks in research/003 "Partition table v1"). Decision D1 (design/002 §6): products
-get their own partition table with a product-owned NVS; the stock bootloader stays.
+Status: v1 **applied to the device** (2026-11-18; checks in research/003 "Partition table v1"). Decision D1 (design/002 §6): products
+get their own partition table with a product-owned NVS; the stock bootloader stays. v2 (§6, two asset slots) is a draft.
 
 ## 1. Constraints
 
@@ -78,3 +78,93 @@ Rollback to the stock layout: write the stock table bytes from the backup to `0x
    bootloader marks it ABORTED and boots the other slot.
 2. `assets` filesystem: LittleFS needs the `joltwallet/littlefs` managed component (not in core IDF); FAT with wear
    levelling is in core IDF. LittleFS is the usual choice for power-loss safety.
+
+## 6. Table v2 (draft, 2026-12-03, not applied)
+
+Why: a product updates its UI fonts over Wi-Fi (bunko design 019). With one `assets` copy, a power loss while it is
+rewritten leaves a device with no UI text. v2 keeps two asset slots and switches between them the way the app slots
+switch: the new set is written into the slot not in use, checked, and only then marked newer. Chosen by the user
+2026-12-03 over a single copy repaired from the SD card, and over staging in the unused tail of an app slot (ties the
+asset size to the firmware size). Survey of other firmwares: bunko research/027.
+
+```
+# kiban partition table v2 (16 MB): 4.5 MB app slots, two asset slots (A/B).
+# Name,      Type, SubType,  Offset,   Size
+vendor_nvs,  data, 0xfe,     0x9000,   16K
+otadata,     data, ota,      0xd000,   8K
+phy_init,    data, phy,      0xf000,   4K
+nvs,         data, nvs,      0x10000,  192K
+ota_0,       app,  ota_0,    0x40000,  4608K
+ota_1,       app,  ota_1,    0x4c0000, 4608K
+assets_a,    data, 0x40,     0x940000, 3424K
+assets_b,    data, 0x40,     0xc98000, 3424K
+coredump,    data, coredump, 0xff0000, 64K
+```
+
+Unchanged from v1: everything below `0x40000` (so `vendor_nvs` and the product `nvs` keep their contents), `ota_0`'s
+address, `coredump`. Sizes against today's contents:
+
+| Region | Size | Today | Room |
+|---|---|---|---|
+| `ota_0` / `ota_1` | 4,608 KiB | bunko 2.22 MB `[measured]`, kiban probe 1.3 MB | ≈ 2× bunko |
+| `assets_a` / `assets_b` | 3,424 KiB (4 KiB slot record + 3,420 KiB image) | bunko UI fonts 2,130 KiB (24 + 32 px, JA/SC/TC/Latin) `[measured]` | 1,290 KiB, about one more pack size |
+
+The alternative split, 5 MiB apps with 2,912 KiB asset slots, leaves the fonts 778 KiB (27%): not one more size.
+Fonts compiled into the app are not an option (products keep fonts out of the image).
+
+### 6.1 Asset slot format
+
+A slot = a **slot record** in its first 4 KiB sector, then the asset image (the product's own format, e.g. bunko's
+`BKAS`) at offset `0x1000`, byte-for-byte as released (so its signed hash still applies).
+
+| Offset | Type | Field |
+|---|---|---|
+| 0 | char[4] | magic `KBAS` |
+| 4 | u16 | record version (1) |
+| 6 | u16 | reserved (0) |
+| 8 | u32 | `seq`: higher = newer; the writer sets the other slot's `seq` + 1 |
+| 12 | u32 | image length in bytes |
+| 16 | u8[32] | SHA-256 of the image |
+| 48 | u32 | product's version of the image (opaque to kiban) |
+| 52 | u32 | CRC-32 (zlib) of bytes 0–51 |
+
+Little-endian. The rest of the sector stays erased.
+
+**Writing** (only into the slot not in use): erase the record sector first and read it back blank (from here the
+slot has no record); then erase `0x1000` up to the image length; write the image at `0x1000`; read the image back
+and hash it, compare with the signed SHA-256; then write the 56-byte record (the sector is still erased, so this is a
+plain program, no erase); read the record back. Until the record is written the slot has no valid record and is
+ignored, whatever was in it before.
+
+**Choosing at boot**: a slot is a candidate when its record has the magic, version 1, a matching CRC, and a length
+that fits. Use the candidate with the higher `seq`; if the product's own checks of that image fail (format, per-file
+CRC), use the other. Neither → the product's "no assets" path (bunko: a small font inside the firmware that can draw
+the recovery text, bunko 019 §7a). Full-image SHA-256 at boot is not required: the record is written only after the
+read-back hash matched, and products already check each file when they open it.
+
+| Power loss | Effect |
+|---|---|
+| during the erase or the image write | the new slot has no record; the old slot stays in use |
+| during the record write | the record's CRC fails; the old slot stays in use |
+| after the record | the new slot is used (it passed the read-back before the record) |
+
+### 6.2 Switching a device from v1 to v2 (one-time, over USB)
+
+The product build that reads `assets_a/b` and the v2 CSV land together (a v1 build looks for `assets`).
+
+1. Build with the v2 CSV; check that `partition-table.bin` decodes to §6.
+2. Write over USB: the table at `0x8000`; **erase `otadata`** (`0xd000`, 8 KiB); the app at `0x40000`; the asset
+   slot image (record with `seq` 1 + image) at `assets_a` (`0x940000`); erase the first sector of `assets_b`
+   (`0xc98000`). Not written: the bootloader, `vendor_nvs`, `nvs`.
+3. Boot: with `otadata` blank the stock bootloader boots `ota_0` `[to-verify on this device]` (an IDF 5.5 stock
+   bootloader on another ESP32-S3 board did so `[measured, other board]`).
+4. Checks, in this order: running `ota_0`; settings in `nvs` still there; asset slot A chosen. Then, **first**, the
+   rollback test of §5 Q1 again starting from blank `otadata` (the one state the 2026-12-03 measurement did not
+   cover): write `ota_1`, select it, boot it unconfirmed, restart → `ota_0` must come back. Only then one confirmed
+   app update to `ota_1` and back, and one asset update to slot B.
+
+Why `otadata` is erased: its entries point at slots by index, and the old `ota_1` entry (possibly `ABORTED`) would
+then describe a region that now holds other bytes. Blank is the state the stock bootloader handles from new.
+
+Back to v1: write the v1 table and the v1 `assets` image at `0xc40000`, erase `otadata`, write the app at `0x40000`
+(or restore the full backup).
