@@ -92,6 +92,14 @@ static int wait_key(s4_t *c, int step, const char *what)
     buzz(50);
     int stable = 0, last = 0;
     bool reported = false;
+    // Edge-triggered: first both keys released for 200 ms, then a press held for 100 ms. A key that reads down at
+    // the prompt never counts as the answer (the first glass run accepted three presses nobody made).
+    for (int rel = 0; rel < 20;) {
+        uint8_t in1 = 0;
+        if (plus_tca_in1(&in1) == ESP_OK && (in1 & 3) == 3) rel++;
+        else rel = 0;
+        vTaskDelay(pdMS_TO_TICKS(10));
+    }
     for (;;) {
         uint8_t in1 = 0xFF;
         if (plus_tca_in1(&in1) != ESP_OK) {
@@ -103,7 +111,7 @@ static int wait_key(s4_t *c, int step, const char *what)
         int k = !(in1 & 1) ? 1 : !(in1 & 2) ? -1 : 0;
         stable = (k == last) ? stable + 1 : 1;
         last = k;
-        if (k && stable >= 3) break;
+        if (k && stable >= 10) break;
         vTaskDelay(pdMS_TO_TICKS(10));
     }
     int key = last;
@@ -115,6 +123,26 @@ static int wait_key(s4_t *c, int step, const char *what)
     }
     printf("%s\n", key > 0 ? "volume +" : "volume -");
     return key;
+}
+
+// keys [secs] [buzz]: print every change of TCA input port 1 (P10 = bit 0, P11 = bit 1) for secs seconds, read
+// every 2 ms; with buzz, pulse the motor 50 ms every second to see whether it disturbs the key lines.
+int spike_keys_cmd(int argc, char **argv)
+{
+    int secs = argc > 1 ? atoi(argv[1]) : 10;
+    bool bz = argc > 2;
+    int64_t t0 = esp_timer_get_time(), next_bz = t0;
+    int prev = -1, reads = 0, fails = 0;
+    while (esp_timer_get_time() - t0 < (int64_t)secs * 1000000) {
+        if (bz && esp_timer_get_time() >= next_bz) { printf("%7lld ms buzz\n", (esp_timer_get_time() - t0) / 1000); buzz(50); next_bz += 1000000; }
+        uint8_t in1 = 0;
+        if (plus_tca_in1(&in1) != ESP_OK) { fails++; vTaskDelay(pdMS_TO_TICKS(2)); continue; }
+        reads++;
+        if (in1 != prev) { printf("%7lld ms in1 0x%02x  P10 %d P11 %d\n", (esp_timer_get_time() - t0) / 1000, in1, in1 & 1, (in1 >> 1) & 1); prev = in1; }
+        vTaskDelay(pdMS_TO_TICKS(2));
+    }
+    printf("keys: %d reads, %d failed\n", reads, fails);
+    return 0;
 }
 
 // Once per slot, after the phase is ready: PWR_GOOD still high? On any doubt, XOE low at once.
