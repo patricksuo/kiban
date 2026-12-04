@@ -150,6 +150,7 @@ static void print_down(const plus_pwr_down_report_t *d)
            " INT1 0x%02x INT2 0x%02x, TCA out0 0x%02x (ctrl bits %s)\n",
            esp_err_to_name(d->err), d->pg_fell, (unsigned long)d->pg_pin_fall_us, d->pg_reg_first, d->rails_reg_off,
            (unsigned long)d->pg_reg_off_us, d->int1, d->int2, d->out0, (d->out0 & PLUS_TCA_CTRL_MASK) ? "NOT LOW" : "low");
+    printf("  TPS asleep (no I2C answer) %d, %lu us after WAKEUP low\n", d->tps_asleep, (unsigned long)d->sleep_us);
 }
 
 // S1: WAKEUP only. REVID, register dump in standby (power-up defaults), thermistor, UPSEQ write + read back,

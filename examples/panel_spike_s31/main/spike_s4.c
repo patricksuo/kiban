@@ -63,9 +63,12 @@ typedef struct {
 static bool rails_off(void)
 {
     plus_tca_snap_t t;
-    if (plus_tca_snapshot(&t) != ESP_OK) return false;
-    if (t.out0 & PLUS_TCA_CTRL_MASK) return false;
-    return i2c_master_probe(spike_bus(), PLUS_I2C_TPS, 20) != ESP_OK;
+    esp_err_t e = plus_tca_snapshot(&t);
+    if (e != ESP_OK) { printf("  (rails check: TCA read %s)\n", esp_err_to_name(e)); return false; }
+    if (t.out0 & PLUS_TCA_CTRL_MASK) { printf("  (rails check: TCA out0 0x%02x)\n", t.out0); return false; }
+    e = i2c_master_probe(spike_bus(), PLUS_I2C_TPS, 20);
+    if (e == ESP_OK) printf("  (rails check: TPS still answers)\n");
+    return e != ESP_OK;
 }
 
 static void buzz(int ms)
@@ -147,6 +150,7 @@ static void print_down(const plus_pwr_down_report_t *d)
            " TCA out0 0x%02x (P00-P02 %s)\n",
            esp_err_to_name(d->err), d->pg_fell, (unsigned long)d->pg_pin_fall_us, d->rails_reg_off,
            (unsigned long)d->pg_reg_off_us, d->int1, d->int2, d->out0, (d->out0 & PLUS_TCA_CTRL_MASK) ? "NOT LOW" : "low");
+    printf("  TPS asleep (no I2C answer) %d, %lu us after WAKEUP low\n", d->tps_asleep, (unsigned long)d->sleep_us);
 }
 
 // One refresh: glass and target filled with one byte each (both pixels of a byte the same level).
@@ -265,9 +269,9 @@ int spike_s4_cmd(int argc, char **argv)
                          .front_porch = 4, .tail_clocks = 21, .ckv_extra_lines = 5, .route_pads = true};
     if (plus_bus_init(&bc, c.buf) != ESP_OK) { printf("bus init failed\n"); goto out; }
     bus_up = true;
-    printf("S4 %s: VCOM -%d mV, %u Hz grid (T = %u us), recovery %d x (%d black, %d white) push frames + GC16\n",
+    printf("S4 %s: VCOM -%d mV, 84.998 Hz grid (T = %u us), recovery %d x (%d black, %d white) push frames + GC16\n",
            c.dry ? (c.autorun ? "DRY AUTO (XOE held low, no key presses)" : "DRY (XOE held low)") : "REAL (glass driven)",
-           VCOM_MV, 1000000u / PERIOD_US, PERIOD_US, PUSH_CYCLES, PUSH_N, PUSH_N);
+           VCOM_MV, PERIOD_US, PUSH_CYCLES, PUSH_N, PUSH_N);
 
     esp_err_t err;
     if (wait_key(&c, 1, "recovery: the screen will flash several times (black/white pushes), then end white") < 0)

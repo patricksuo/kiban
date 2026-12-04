@@ -43,8 +43,10 @@
 #define PG_REG_OFF_BOUND_US 400000  // DWNSEQ defaults sum to ~81 ms plus the 100 ms VN discharge (DS §8.3.1)
 #define TMST_BOUND_US      20000
 #define DOWN_LOCK_MS       2000
+#define SLEEP_BOUND_US     1000000
 
 static i2c_master_dev_handle_t s_tca, s_tps;
+static i2c_master_bus_handle_t s_bus;
 static uint8_t s_out0_shadow;     // last output port 0 value read or written
 static bool s_out0_valid;
 static SemaphoreHandle_t s_lock;  // serialises up/down (the guard timer may power down from its own task)
@@ -189,6 +191,7 @@ esp_err_t plus_pwr_init(i2c_master_bus_handle_t bus)
 {
     i2c_device_config_t dc = {.dev_addr_length = I2C_ADDR_BIT_LEN_7, .scl_speed_hz = 100000};
     dc.device_address = PLUS_I2C_TCA;
+    s_bus = bus;
     esp_err_t err = i2c_master_bus_add_device(bus, &dc, &s_tca);
     if (err != ESP_OK) return err;
     dc.device_address = PLUS_I2C_TPS;
@@ -293,6 +296,19 @@ esp_err_t plus_pwr_down(plus_pwr_down_report_t *r)
         plus_pwr_force_off(NULL);   // one more attempt at all three lines
     }
     if (tca_rd(TCA_OUT0, &r->out0, 1) != ESP_OK && !r->err) r->err = ESP_FAIL;
+    // Read back that the TPS went to SLEEP (it stops answering on I2C, DS §8.4.1), bounded.
+    if (!(r->out0 & PLUS_TCA_CTRL_MASK)) {
+        int64_t ts = esp_timer_get_time();
+        for (;;) {
+            if (i2c_master_probe(s_bus, PLUS_I2C_TPS, 20) != ESP_OK) {
+                r->tps_asleep = true;
+                r->sleep_us = (uint32_t)(esp_timer_get_time() - ts);
+                break;
+            }
+            if (esp_timer_get_time() - ts > SLEEP_BOUND_US) break;
+            vTaskDelay(1);
+        }
+    }
     if (r->out0 & PLUS_TCA_CTRL_MASK) { if (!r->err) r->err = ESP_ERR_INVALID_STATE; }
     if (!r->pg_fell && !r->err) r->err = ESP_ERR_TIMEOUT;
     if (locked) xSemaphoreGive(s_lock);

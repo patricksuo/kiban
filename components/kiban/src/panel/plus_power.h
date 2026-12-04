@@ -69,6 +69,8 @@ typedef struct {
     uint8_t pg_reg_first;      // PG register right after P07 fell
     uint8_t int1, int2;        // read once after the rails are down (reading clears them, DS §8.3.10)
     uint8_t out0;              // TCA output port 0 read back after WAKEUP low
+    bool tps_asleep;           // the TPS stopped answering on I2C after WAKEUP low (bounded wait, 1 s)
+    uint32_t sleep_us;         // WAKEUP low -> no answer
 } plus_pwr_down_report_t;
 
 typedef struct {
