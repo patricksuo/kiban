@@ -326,8 +326,20 @@ writes) compare cards as much as boards.
 ## 7. Open items
 
 - **Flash in QIO**: code and `.rodata` misses (≈ 3.7 µs per line) dominate anything that does not fit the caches.
-  Whether the flash chip (JEDEC manufacturer 0x85) supports QIO, and what a QIO bootloader build would gain, is
-  `[to-verify]`; changing the bootloader is a board decision (CLAUDE.md, research/005), not part of this baseline.
+  Changing the bootloader is a board decision (CLAUDE.md, research/005), not part of this baseline. What is known:
+  - JEDEC `85 2018` (Puya, 128 Mbit by the size byte) `[measured, esptool flash-id]`. The S31 has no in-package
+    flash, so the chip is on the board, and whether its WP#/HOLD# pins reach the S31 is not known.
+  - ESP-IDF 6.1.1 has no Puya entry in the bootloader's QE table, so a QIO build would take the default entry
+    (QE = status register 2 bit 1, read 0x35, write 0x31) `[source]
+    bootloader_support/bootloader_flash/src/flash_qio_mode.c`; whether this Puya part follows it is `[to-verify]`
+    against its datasheet.
+  - `esptool read-flash-status` gives inconsistent values on this chip (0x0000 through the stub, other values
+    from the ROM), so the QE bit has not been read.
+  - The stock bootloader and app headers say DIO, and the vendor's open-source Plus config sets DIO.
+    CrossMux's Plus target sets `flash_mode = qio` (`memory_type = qio_opi`) and reports hardware acceptance on a
+    Plus `[community]`. Neither says why it chose its mode.
+  - Gain: up to 2× on flash code and `.rodata` misses `[inference]`, from 4 data lines instead of 2 at the same
+    clock.
 - The `dma` suite and `hog=` exist in the E-Ink 4 build but were never run there (whether the S3's heap gives
   `MALLOC_CAP_SPIRAM | MALLOC_CAP_DMA` blocks is untested); on the S3 both cores share one I-cache, so `hog=code`
   should evict core 1's hot code there `[inference]`.
