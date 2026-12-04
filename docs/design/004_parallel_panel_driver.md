@@ -3,7 +3,7 @@
 Status: draft, 2026-12-05. S0 (host), S1–S3 (device, glass not driven), S4 (first light) and S5 (geometry) passed:
 tables and phase generator (`components/kiban/src/panel/`), TPS65185 power path (`plus_power`), bus (`plus_bus`)
 and phase engine (`plus_engine`), run from the spike app `examples/panel_spike_s31/`. No panel API yet; S6
-(geometry) next.
+(modes) next.
 Builds on research/005 (board facts) and research/006 (waveform sources and the decision to use the vendor tables).
 Datasheet citations `DS` = TI TPS65185 datasheet SLVSAQ8G (Feb 2011, revised Sep 2017).
 
