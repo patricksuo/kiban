@@ -1,0 +1,25 @@
+CONFIG_IDF_TARGET="esp32s31"
+CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
+CONFIG_ESPTOOLPY_FLASHMODE_DIO=y
+CONFIG_ESPTOOLPY_FLASHFREQ_80M=y
+# The stock layout, so the spike lives in ota_1 and the stock app in ota_0 stays bootable.
+CONFIG_PARTITION_TABLE_CUSTOM=y
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions_plus_stock.csv"
+CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y
+# Embedded 16 MB PSRAM, as the vendor firmware sets it.
+CONFIG_SPIRAM=y
+CONFIG_SPIRAM_MODE_OCT=y
+CONFIG_SPIRAM_SPEED_200M=y
+CONFIG_SPIRAM_IGNORE_NOTFOUND=y
+# Required: the boot-time PSRAM test of 16 MB outruns the stock bootloader's 9 s watchdog.
+CONFIG_SPIRAM_MEMTEST=n
+# Never touch the stock NVS.
+CONFIG_ESP_PHY_CALIBRATION_AND_DATA_STORAGE=n
+# 1 ms ticks for bounded waits.
+CONFIG_FREERTOS_HZ=1000
+# A crash must reboot into the boot-time off path, never halt.
+CONFIG_ESP_SYSTEM_PANIC_PRINT_REBOOT=y
+# The phase slot ISR and the LCD ISR start DMA and touch the LCD from interrupt context.
+CONFIG_GDMA_CTRL_FUNC_IN_IRAM=y
+CONFIG_GDMA_ISR_HANDLER_IN_IRAM=y
+CONFIG_GPTIMER_ISR_HANDLER_IN_IRAM=y
