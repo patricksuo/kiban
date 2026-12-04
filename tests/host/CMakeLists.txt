@@ -35,3 +35,9 @@ add_test(NAME wf_balance COMMAND test_wf_balance)
 add_executable(bench_phase_gen bench_phase_gen.c ${PANEL}/phase_gen.c ${PANEL}/plus_waveforms.c)
 target_include_directories(bench_phase_gen PRIVATE ${PANEL})
 add_test(NAME bench_phase_gen COMMAND bench_phase_gen)
+
+# S5 geometry image of the spike app through the generator, under both in-byte pixel-order models.
+set(SPIKE ${CMAKE_CURRENT_SOURCE_DIR}/../../examples/panel_spike_s31/main)
+add_executable(test_s5_pattern test_s5_pattern.c ${SPIKE}/s5_pattern.c ${PANEL}/phase_gen.c ${PANEL}/plus_waveforms.c)
+target_include_directories(test_s5_pattern PRIVATE ${PANEL} ${SPIKE})
+add_test(NAME s5_pattern COMMAND test_s5_pattern)

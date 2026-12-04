@@ -9,6 +9,9 @@
 //                       no key presses: each wait passes after 0.5 s; abort_at = step (1..3) at which volume -
 //                       is simulated; pgfail_phase = phase at which the PWR_GOOD check is made to fail (abort path).
 // At any wait, volume - ends the stage (rails are already off).
+//
+// S5 geometry (design/004 §7) uses the same runner and options (`s5`, `s5 dry`, `s5 dry auto ...`): recovery to
+// white, GC16 white -> test image (s5_pattern.h), the image stays while the user answers, GC16 image -> white.
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -29,6 +32,7 @@
 #include "plus_pins.h"
 #include "plus_power.h"
 #include "plus_waveforms.h"
+#include "s5_pattern.h"
 #include "spike_s3.h"
 
 #define LINES 684
@@ -181,12 +185,14 @@ static void print_down(const plus_pwr_down_report_t *d)
     printf("  TPS asleep (no I2C answer) %d, %lu us after WAKEUP low\n", d->tps_asleep, (unsigned long)d->sleep_us);
 }
 
-// One refresh: glass and target filled with one byte each (both pixels of a byte the same level).
-static esp_err_t refresh(s4_t *c, const char *name, const plus_wf_t *wf, uint8_t from, uint8_t to)
+// One refresh. `from` / `to`: fill glass / target with that byte (both pixels of a byte one level), or KEEP to use
+// what the caller put there.
+#define KEEP (-1)
+static esp_err_t refresh(s4_t *c, const char *name, const plus_wf_t *wf, int from, int to)
 {
     size_t img = (size_t)LINES * LINE_BYTES * 2;
-    memset(c->glass, from, img);
-    memset(c->target, to, img);
+    if (from != KEEP) memset(c->glass, from, img);
+    if (to != KEEP) memset(c->target, to, img);
     printf("-- refresh %s: %s, %u phases + 1 no-drive, XOE %s\n", name, wf->name, wf->phases,
            c->dry ? "held LOW (dry)" : "HIGH");
     if (!rails_off()) { printf("  refused: rails not verified off before power-up\n"); return ESP_ERR_INVALID_STATE; }
@@ -262,11 +268,22 @@ static esp_err_t refresh(s4_t *c, const char *name, const plus_wf_t *wf, uint8_t
     return ESP_OK;
 }
 
-int spike_s4_cmd(int argc, char **argv)
+static const char S5_QUESTIONS[] =
+    "\n=== S5: what to report while the test image is shown (hold the device upright, the three touch keys at the\n"
+    "=== bottom; the image stays after the refresh, rails off, as long as you like):\n"
+    "===  Q1 Which corner holds the BIG black square (about 10 mm)? Which corners hold the MEDIUM (about 5.5 mm)\n"
+    "===     and the SMALL (about 2.7 mm) square?\n"
+    "===  Q2 In the middle are two patterned panels side by side: one has ONE small square next to it, the other TWO.\n"
+    "===     Which panel looks clean (thin lines straight; in the hatched strip the fine hatch runs parallel to the\n"
+    "===     staircase of blocks at its end), and which looks broken (sawtooth lines, hatch crossing the blocks)?\n"
+    "===     Answer ONE, TWO, both clean, or both broken. A phone camera zoom helps.\n"
+    "===     (The fine checkerboard and the stripes at the far end look the same in both panels; that is expected.)\n";
+
+static int run_stage(int stage, int argc, char **argv)
 {
     s4_t c = {.pgfail_phase = -1};
     c.dry = argc > 1 && !strcmp(argv[1], "dry");
-    if (argc > 1 && !c.dry) { printf("usage: s4 | s4 dry | s4 dry auto [abort_at] [pgfail_phase]\n"); return 1; }
+    if (argc > 1 && !c.dry) { printf("usage: s%d | s%d dry | s%d dry auto [abort_at] [pgfail_phase]\n", stage, stage, stage); return 1; }
     c.autorun = c.dry && argc > 2 && !strcmp(argv[2], "auto");
     if (c.autorun && argc > 3) c.abort_at = atoi(argv[3]);
     if (c.autorun && argc > 4) c.pgfail_phase = atoi(argv[4]);
@@ -276,7 +293,7 @@ int spike_s4_cmd(int argc, char **argv)
     if (!rails_off()) {
         uint8_t o;
         plus_pwr_force_off(&o);
-        printf("S4 refused: rails not verified off; forced off, out0 0x%02x\n", o);
+        printf("S%d refused: rails not verified off; forced off, out0 0x%02x\n", stage, o);
         return 1;
     }
     for (int i = 0; i < PUSH_PHASES; i++)
@@ -297,8 +314,8 @@ int spike_s4_cmd(int argc, char **argv)
                          .front_porch = 4, .tail_clocks = 21, .ckv_extra_lines = 5, .route_pads = true};
     if (plus_bus_init(&bc, c.buf) != ESP_OK) { printf("bus init failed\n"); goto out; }
     bus_up = true;
-    printf("S4 %s: VCOM -%d mV, 84.998 Hz grid (T = %u us), recovery %d x (%d black, %d white) push frames + GC16\n",
-           c.dry ? (c.autorun ? "DRY AUTO (XOE held low, no key presses)" : "DRY (XOE held low)") : "REAL (glass driven)",
+    printf("S%d %s: VCOM -%d mV, 84.998 Hz grid (T = %u us), recovery %d x (%d black, %d white) push frames + GC16\n",
+           stage, c.dry ? (c.autorun ? "DRY AUTO (XOE held low, no key presses)" : "DRY (XOE held low)") : "REAL (glass driven)",
            VCOM_MV, PERIOD_US, PUSH_CYCLES, PUSH_N, PUSH_N);
 
     esp_err_t err;
@@ -307,22 +324,38 @@ int spike_s4_cmd(int argc, char **argv)
     err = refresh(&c, "1a recovery pushes", &s_push_wf, WHITE, WHITE);
     if (err == ESP_OK) err = refresh(&c, "1b GC16 white -> white", &plus_wf_gc16, WHITE, WHITE);
     if (err != ESP_OK) goto failed;
-    if (wait_key(&c, 2, "CLEAN (GC16) to black: the screen flashes, then ends black") < 0) goto stopped;
-    err = refresh(&c, "2 GC16 white -> black", &plus_wf_gc16, WHITE, BLACK);
-    if (err != ESP_OK) goto failed;
-    if (wait_key(&c, 3, "CLEAN (GC16) back to white: the screen flashes, then ends white") < 0) goto stopped;
-    err = refresh(&c, "3 GC16 black -> white", &plus_wf_gc16, BLACK, WHITE);
-    if (err != ESP_OK) goto failed;
-    printf("\n=== S4 sequence complete. Look: uniform white? any stripes or ghost of the black step?\n");
+    if (stage == 4) {
+        if (wait_key(&c, 2, "CLEAN (GC16) to black: the screen flashes, then ends black") < 0) goto stopped;
+        err = refresh(&c, "2 GC16 white -> black", &plus_wf_gc16, WHITE, BLACK);
+        if (err != ESP_OK) goto failed;
+        if (wait_key(&c, 3, "CLEAN (GC16) back to white: the screen flashes, then ends white") < 0) goto stopped;
+        err = refresh(&c, "3 GC16 black -> white", &plus_wf_gc16, BLACK, WHITE);
+        if (err != ESP_OK) goto failed;
+        printf("\n=== S4 sequence complete. Look: uniform white? any stripes or ghost of the black step?\n");
+    } else {
+        printf("%s", S5_QUESTIONS);
+        if (wait_key(&c, 2, "test image (GC16 from white): the screen flashes, then shows squares and two panels") < 0)
+            goto stopped;
+        s5_fill_target(c.target);
+        err = refresh(&c, "2 GC16 white -> test image", &plus_wf_gc16, WHITE, KEEP);
+        if (err != ESP_OK) goto failed;
+        printf("%s", S5_QUESTIONS);
+        if (wait_key(&c, 3, "the image stays (rails off). Report Q1 and Q2, THEN press volume + to clear to white") < 0)
+            goto stopped;
+        s5_fill_target(c.glass);
+        err = refresh(&c, "3 GC16 test image -> white", &plus_wf_gc16, KEEP, WHITE);
+        if (err != ESP_OK) goto failed;
+        printf("\n=== S5 sequence complete (screen white).\n");
+    }
     if (!c.autorun) { buzz(80); vTaskDelay(pdMS_TO_TICKS(150)); buzz(80); }
     rc = 0;
     goto out;
 failed:
-    printf("\n=== S4 stopped on a failure: %s (rails down, see read-back above)\n", esp_err_to_name(err));
+    printf("\n=== S%d stopped on a failure: %s (rails down, see read-back above)\n", stage, esp_err_to_name(err));
     if (!c.autorun) buzz(400);
     goto out;
 stopped:
-    printf("\n=== S4 stopped by volume - (rails off)\n");
+    printf("\n=== S%d stopped by volume - (rails off)\n", stage);
     rc = 0;
 out:
     if (bus_up) plus_bus_deinit();
@@ -330,6 +363,9 @@ out:
     gpio_set_level(PLUS_PIN_MODE, 0);
     heap_caps_free(c.glass); heap_caps_free(c.target); heap_caps_free(c.buf[0]); heap_caps_free(c.buf[1]);
     heap_caps_free(c.ts);
-    printf("S4 end: rails %s\n", rails_off() ? "off (verified)" : "NOT VERIFIED OFF");
+    printf("S%d end: rails %s\n", stage, rails_off() ? "off (verified)" : "NOT VERIFIED OFF");
     return rc;
 }
+
+int spike_s4_cmd(int argc, char **argv) { return run_stage(4, argc, argv); }
+int spike_s5_cmd(int argc, char **argv) { return run_stage(5, argc, argv); }
