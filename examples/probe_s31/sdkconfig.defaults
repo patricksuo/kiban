@@ -15,3 +15,6 @@ CONFIG_SPIRAM_IGNORE_NOTFOUND=y
 CONFIG_SPIRAM_MEMTEST=n
 # Never touch the stock NVS.
 CONFIG_ESP_PHY_CALIBRATION_AND_DATA_STORAGE=n
+# Our bootloader on this board must not program PMA: the stock app (older IDF 6.1) zeroes PMA entry 7 at start-up,
+# which under a PMA-programming bootloader turns entry 8 into a no-access range over flash (research/005).
+CONFIG_BOOTLOADER_REGION_PROTECTION_ENABLE=n

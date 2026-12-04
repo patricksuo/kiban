@@ -23,3 +23,6 @@ CONFIG_ESP_SYSTEM_PANIC_PRINT_REBOOT=y
 CONFIG_GDMA_CTRL_FUNC_IN_IRAM=y
 CONFIG_GDMA_ISR_HANDLER_IN_IRAM=y
 CONFIG_GPTIMER_ISR_HANDLER_IN_IRAM=y
+# Our bootloader on this board must not program PMA: the stock app (older IDF 6.1) zeroes PMA entry 7 at start-up,
+# which under a PMA-programming bootloader turns entry 8 into a no-access range over flash (research/005).
+CONFIG_BOOTLOADER_REGION_PROTECTION_ENABLE=n

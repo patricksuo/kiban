@@ -356,6 +356,10 @@ void app_main(void)
 {
     // Panel pins first: XOE low before anything else can happen.
     plus_pins_init_safe();
+    // USB-C port on USB-Serial/JTAG: GPIO36 (ANA_SW) high, as the vendor app sets it at boot (research/005).
+    // Set the level before enabling the output so the switch never sees low. Belongs in kiban's board init later.
+    gpio_set_level(GPIO_NUM_36, 1);
+    gpio_set_direction(GPIO_NUM_36, GPIO_MODE_OUTPUT);
     // Then the core 0 speed probe (kept as evidence) and the PMA repair.
     core_probe_run(&s_probe_boot);
     core0_flash_pma_fix();
