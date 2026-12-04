@@ -71,6 +71,16 @@ static void cnt_del(cnt_t *k)
     memset(k, 0, sizeof *k);
 }
 
+// Pad edge counters (PCNT through the pad input path), created together once per boot and kept: creating units
+// in a later call failed to install the PCNT interrupt. Created before the bus routes the pads, so the IOMUX
+// route of D0 set by the bus afterwards stays in place (the pad input still feeds the counter).
+static cnt_t cx, cc, cs, cd;
+static bool counters_init(void)
+{
+    if (cx.u) return true;
+    return !cnt_new(&cx, PLUS_PIN_XLE) && !cnt_new(&cc, PLUS_PIN_CKV) && !cnt_new(&cs, PLUS_PIN_SPV) &&
+           !cnt_new(&cd, PLUS_PIN_D0);
+}
 // Rails must be off: TCA P00..P02 low and the TPS asleep (no ACK).
 static bool rails_off(void)
 {
@@ -182,9 +192,6 @@ int spike_s3_cmd(int argc, char **argv)
                        heap_caps_aligned_calloc(64, 1, frame, MALLOC_CAP_SPIRAM | MALLOC_CAP_DMA)};
     size_t max_slots = phases * 2 + 64;
     int64_t *ts = heap_caps_calloc(max_slots, sizeof *ts, MALLOC_CAP_SPIRAM);
-    // Edge counters are created once per boot and kept (re-creating PCNT units after a delete failed to
-    // install the interrupt on the second run).
-    static cnt_t cx, cc, cs;
     int rc = 1;
     bool bus_up = false;
     if (!glass || !target || !buf[0] || !buf[1] || !ts) { printf("PSRAM alloc failed\n"); goto out; }
@@ -202,6 +209,7 @@ int spike_s3_cmd(int argc, char **argv)
 
     plus_bus_cfg_t bc = {.xcl_hz = 20000000, .line_bytes = LINE_BYTES, .lines = LINES, .xle_clocks = 9,
                          .front_porch = 4, .tail_clocks = 21, .ckv_extra_lines = 5, .route_pads = route};
+    if (!counters_init()) printf("PCNT setup failed\n");
     esp_err_t err = plus_bus_init(&bc, buf);
     if (err) { printf("bus init: %s\n", esp_err_to_name(err)); goto out; }
     bus_up = true;
@@ -211,10 +219,6 @@ int spike_s3_cmd(int argc, char **argv)
            (unsigned long)bi->xcl_hz_actual, (unsigned long)bi->line_ns, (unsigned long)bi->ckv_tick_hz,
            (unsigned long)bi->ckv_period_ticks, (unsigned long)bi->ckv_high_ticks, (unsigned)bi->dma_nodes_per_chain,
            (unsigned)bi->ext_align, (unsigned)bi->int_align);
-    if (route) {
-        if (!cx.u && (cnt_new(&cx, PLUS_PIN_XLE) || cnt_new(&cc, PLUS_PIN_CKV) || cnt_new(&cs, PLUS_PIN_SPV)))
-            printf("PCNT setup failed\n");
-    }
 
     int xb = cnt_get(&cx), cb = cnt_get(&cc), sb = cnt_get(&cs);
     // Single no-drive scans first: frame time start -> VSYNC_END (about 11.6 ms expected at 20 MHz).
@@ -301,8 +305,8 @@ out:
     return rc;
 }
 
-// s3data: does the data reach the pads? D0 is routed through the GPIO matrix for this test (an edge counter on an
-// IOMUX pad would take the pad away from the LCD), each phase buffer is filled by the CPU with a known pattern,
+// s3data: does the data reach the pads? D0 stays on its IOMUX route (the counter reads the pad input), each phase
+// buffer is filled by the CPU with a known pattern,
 // written back with esp_cache_msync and scanned once; rising edges on D0 are counted. Rails off, XOE/MODE low.
 static int fill_scan_count(uint8_t *buf, int chain, size_t frame, uint8_t a, uint8_t b, uint8_t c, uint8_t d, cnt_t *k)
 {
@@ -326,14 +330,12 @@ int spike_s3data_cmd(int argc, char **argv)
     size_t frame = (size_t)LINES * LINE_BYTES;
     uint8_t *buf[2] = {heap_caps_aligned_calloc(64, 1, frame, MALLOC_CAP_SPIRAM | MALLOC_CAP_DMA),
                        heap_caps_aligned_calloc(64, 1, frame, MALLOC_CAP_SPIRAM | MALLOC_CAP_DMA)};
-    static cnt_t cd;
     int rc = 1;
     if (!buf[0] || !buf[1]) { printf("alloc failed\n"); goto out; }
     plus_bus_cfg_t bc = {.xcl_hz = 20000000, .line_bytes = LINE_BYTES, .lines = LINES, .xle_clocks = 9,
                          .front_porch = 4, .tail_clocks = 21, .ckv_extra_lines = 5, .route_pads = true};
+    if (!counters_init()) { printf("PCNT setup failed\n"); goto out; }
     if (plus_bus_init(&bc, buf) != ESP_OK) { printf("bus init failed\n"); goto out; }
-    if (!cd.u && cnt_new(&cd, PLUS_PIN_D0) != ESP_OK) { printf("PCNT failed\n"); plus_bus_deinit(); goto out; }
-    esp_rom_gpio_connect_out_signal(PLUS_PIN_D0, soc_lcd_rgb_signals[0].data_sigs[0], false, false);
     struct { const char *name; int chain; uint8_t p[4]; long expect; } t[] = {
         {"01 00 01 00, buffer 0", 0, {1, 0, 1, 0}, (long)LINES * LINE_BYTES / 2},
         {"01 00 00 00, buffer 1", 1, {1, 0, 0, 0}, (long)LINES * LINE_BYTES / 4},

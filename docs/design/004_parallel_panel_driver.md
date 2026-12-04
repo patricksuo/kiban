@@ -88,7 +88,7 @@ reset value 4 (vendor comment and fix, `lcd_driver.c:1090-1094`).
 | Line | 169 RMT ticks = 338 XCL clocks = 16.9 µs | `[inference]` from the constants above |
 | Scan of 684 lines | ≈ 11.56 ms (+ ≈ 30 µs SPV start) | `[inference]` |
 | 85 Hz phase period | 11.76 ms | vendor target `EPD_PHASE_HZ` (`VD/output_lcd/render_lcd.c:99`) |
-| Idle per phase at 85 Hz | ≈ 0.2 ms | `[inference]` |
+| Idle per phase at 85 Hz | ≈ 0.2 ms (`[inference]`); 0.11 ms measured (SPV → VSYNC_END 11,654 µs, §1.3 list) | |
 
 So **85 Hz is the bus ceiling at 20 MHz, not a figure with margin**. MindReset's 11,090 µs (90 Hz, another
 panel on a 16-bit bus, research/006 §3.1) is not reachable here without a faster XCL. The panel's maximum XCL is
@@ -101,12 +101,22 @@ Measured in S3 (`plus_bus.c`, rails off) `[measured]`:
 - One scan = an RGB-mode frame of 1 VSYNC line + 684 data lines + 1 front-porch line; XLE pulses only on data
   lines. SPV low → VSYNC_END: 11,654–11,655 µs. Start sequence in the slot ISR (DMA restart, SPV low, CKV
   burst, one line, SPV high, CKV high time, LCD start): 42–43 µs.
-- Edges counted on the pads (PCNT through the pad input path), per scan: XLE 684, CKV 686 (RMT loop count =
-  684 + 2 blank lines), SPV 1. CKV: 10 MHz ticks, period 169, high 159 (low 1.0 µs). Whether the glass wants
-  CKV on the two blank lines is checked at first light `[to-verify]` (S4/S5).
+- Edges counted on the pads (PCNT through the pad input path), per scan: XLE 684, CKV 689, SPV 1. CKV runs
+  684 + 5 periods (the vendor starts CKV with its first batch of lines + 5, `lcd_driver.c:1332`): the LCD starts ≈ 2 lines after CKV and its
+  frame has 2 blank lines, so 686 periods would end before the last data line; 689 cover it, and the burst
+  (11.64 ms) ends before the next slot. CKV: 10 MHz ticks, period 169, high 159 (low 1.0 µs). Which CKV
+  period lines up with which data line, and whether the glass minds the extra ones, is checked at first light
+  `[to-verify]` (S4/S5).
+- The data reaches the pads `[measured]` (`s3data`): each phase buffer filled by the CPU with a known pattern,
+  written back with `esp_cache_msync` and scanned once gave exactly the expected D0 edge count on the IOMUX pad
+  (103,968 for `01 00` repeated, 51,984 for `01 00 00 00` and, after rewriting the same buffer, `00 00 00 01`);
+  the no-drive chain gave 0.
 - Slots come from a GPTimer alarm (1 MHz, auto-reload, ISR at priority 3): T = 11,765 µs (84.998 Hz). Over
   1,000 phases the SPV software timestamps (esp_timer, 1 µs) were 11,765 ± 2 µs, i.e. ≤ 0.017 % of T.
 - Rule 2 works: a phase delayed by 5 ms (test hook) produced exactly one no-drive slot, the grid unchanged.
+- A scan ends ≈ 0.11 ms before the next slot. If a scan were still running at a slot, the start is refused and
+  that slot scans nothing, which lengthens the previous drive (unlike a no-drive frame); refused starts are
+  counted and were 0 in every run.
 - Plan B (PARLIO) is not needed for start jitter.
 
 **Cadence is part of the waveform.** Each row's TFT holds its drive until the row is scanned again `[inference]`,
@@ -133,7 +143,7 @@ Native orientation: 684 lines of 1216 px (portrait 684 × 1216: one portrait col
 | phase A, phase B | PSRAM | 2 × 207,936 | one phase of drive codes each (684 × 304 B), ping-pong: DMA scans one while the CPU fills the other |
 | pair LUT | internal | 65,536 | per-phase `(from byte, to byte)` → 4 drive bits for 2 px (§3.2) |
 | zero block | internal | 4,032 | source for no-drive frames (descriptors repeat it) |
-| DMA descriptors | internal | ≈ 2,560 | 52 × 4,032-B chunks per phase buffer, ×2, + zero frame (16 B each, AXI alignment) |
+| DMA descriptors | internal | ≈ 2,450 | 51 nodes of up to 4,095 B per phase buffer, ×2, + zero frame (16 B each, AXI alignment) `[measured]` |
 | bounce buffers (fallback) | internal DMA | 2 × 2,432 | only if PSRAM DMA underruns (8 lines × 304 B each, the vendor's shape) |
 | worker task stack | internal | 4,096 | second-core generator (§3.3) |
 
@@ -218,9 +228,10 @@ Measured in S3 (`plus_engine.c`, random levels in `glass` and `target`, 1,000 ph
 | Lines 0–343 on core 0 | mean 10.58 ms, max 10.67 ms |
 | Lines 344–683 on core 1 | mean 10.43 ms, max 10.52 ms |
 | `esp_cache_msync` write-back of each part (≈ 104 KB) | 30–50 µs |
-| Slot start → phase ready (critical path) | mean 10.88 ms, max 10.97 ms |
+| Slot start → phase ready (critical path) | mean 10.88 ms, max 10.99 ms |
 
-That is ≈ 25 ns per pixel per core (≈ 8 cycles). Against T = 11.765 ms the margin is ≈ 0.8 ms (7 %): **two cores
+That is ≈ 25 ns per pixel per core (≈ 8 cycles), compiled with `-O2`. Against T = 11.765 ms the margin is ≈ 0.8 ms
+(7 %); the per-slot PWR_GOOD read of §4.4 (0.45 ms of I²C at 100 kHz) is not in these runs. **Two cores
 are required and suffice at 85 Hz; one core would need ≈ 21 ms**. The vendor also uses two feeder tasks, one per
 core (`VD/output_lcd/render_lcd.c:155-161`). Where the time goes, per half phase on one core with the LUT hot:
 reading the inputs from PSRAM alone 4.1 ms, writing the output 0.9 ms, the same loop on inputs in internal RAM
@@ -382,10 +393,13 @@ after PWRUP rose (PG deadline 0), only VN had come up and the PG register reache
   handlers and esptool's reset into download mode followed by a USB reset booted the app with P02 still high and
   the TPS answering. So PWRUP can stay high too. The board init therefore first drives P01 and P00 low, then P02,
   before anything else (the spike does this in `app_main` after setting every bus pin to a low GPIO output), and a
-  shutdown handler does the same on `esp_restart()`. The state of XOE while the ESP is in reset (floating or
+  shutdown handler does the same on `esp_restart()` (observed: WAKEUP left high, `esp_restart()`, next boot found
+  P00–P02 low and the TPS silent). The app reaches the off write ≈ 0.7 s after reset. The state of XOE while the
+  ESP is in reset (floating or
   pulled) is `[to-verify]`.
 - Underrun: the S31's LCD_CAM has an underrun interrupt (`LCD_LL_EVENT_UNDERRUN`, IDF `hal/lcd_ll.h`); the bus
-  counts it. 0 underruns in 3,000+ PSRAM-direct phases `[measured]`, so the internal bounce path (§2.1) is not built.
+  counts it. 0 underruns in 5,000+ PSRAM-direct phases `[measured]`, and the data reaching the pad was checked with
+  known patterns (§1.3), so the internal bounce path (§2.1) is not built.
 
 ### 4.5 Temperature
 
@@ -480,9 +494,9 @@ volume +. No timed steps.
 | Stage | What | User does | Pass |
 |---|---|---|---|
 | S0 host | table import with notices; generator vs reference on host; balance check of §3.4 | — | **passed**: tables byte-identical to the vendor files (and to MindReset's); generator bit-exact against a per-pixel reference for all 116 phases (+ the past-the-end no-drive phase) of the three tables, all 65,536 LUT indices, random lines and region edge cases, for both `PHASE_BUS_PX0_MSB` values; every §3.4 number asserted by `test_wf_balance`. `cmake -S tests/host -B build/host && cmake --build build/host && ctest --test-dir build/host` |
-| S1 TPS wake | WAKEUP only: REVID, TMST read, UPSEQ read back, WAKEUP low; TCA output register at boot after an ESP reset | — | **passed** (`s1`, `wake_hold` + `rawreset` / esptool reset, `boot`): REVID 0x65 (TPS65185 1p2); thermistor fitted, 24 °C vs gauge 26 °C (§4.5); UPSEQ 0xE4/0x55 read back (= reset values, §4.2); register dump in STANDBY recorded (§4.2); P07 reads 0 in STANDBY, 1 in SLEEP; TCA outputs and config persist across ESP resets (§4.4); non-whitelisted TPS writes refused |
+| S1 TPS wake | WAKEUP only: REVID, TMST read, UPSEQ read back, WAKEUP low; TCA output register at boot after an ESP reset | — | **passed** (`s1`, `wake_hold` + `rawreset` / esptool reset, `boot`): REVID 0x65 (TPS65185 1p2); thermistor fitted, 24 °C vs gauge 26 °C (§4.5); UPSEQ 0xE4/0x55 read back (= reset values, §4.2); register dump in STANDBY recorded (§4.2); P07 reads 0 in STANDBY, 1 in SLEEP; TCA outputs and config persist across ESP resets, and the shutdown handler drops them on `esp_restart()` (§4.4); non-whitelisted TPS writes refused |
 | S2 rails, XOE low | full power-up/down without scanning; measure power-up and PWR_GOOD fall time; injected failures (PG deadline 0, I²C error at step 8) | — | **passed** (`s2 …`): P07 high 33.4 ms and PG register 0xFA 34.8 ms after PWRUP (bound 200 ms); P07 low 3.97 ms after PWRUP fell, rails register 0 after 182 ms; INT1/INT2 0x00 every run; PG deadline 0, I²C errors at steps 3/5/6/7/8 and the rail guard each ended with P00–P02 low (read back) (§4.2–§4.4) |
-| S3 bus, rails off | full phase engine into the bus with rails off: SPV period by timestamps, late-slot count, generator time per core, PSRAM DMA underruns, 1,000 phases | — | **passed at 85 Hz** (`s3 85 1000 1 {gc16,gl16,du}`, pads driven, XOE and MODE low, TPS asleep): period 11,765 µs, deviation ≤ 0.017 % of T; 0 late slots and 0 refused starts in 3 × 1,000 full-screen phases; 0 underruns; pad edges per scan XLE 684, CKV 686, SPV 1; critical path max 10.97 ms (§1.3, §3.3); internal RAM ≈ 77 KB (§2.1). Requires the core 0 PMA repair (Q15) |
+| S3 bus, rails off | full phase engine into the bus with rails off: SPV period by timestamps, late-slot count, generator time per core, PSRAM DMA underruns, 1,000 phases | — | **passed at 85 Hz** (`s3 85 1000 1 {gc16,gl16,du}` with the bus, CKV and SPV on the pads, and `s3 85 1000 0` with every pad held low; XOE and MODE low, TPS asleep throughout): period 11,765 µs, deviation ≤ 0.017 % of T; 0 late slots, 0 refused starts and 0 msync errors in every 1,000-phase run; 0 underruns; pad edges per scan XLE 684, CKV 689, SPV 1; data path checked with known patterns (`s3data`, §1.3); critical path max 11.0 ms (§3.3); internal RAM ≈ 77 KB (§2.1). Requires the core 0 PMA repair (Q15) |
 | S4 first light | the init recovery sequence (balanced white/black pushes, then GC16 to white), then CLEAN to black and back to white | watches: flashing, then black, then white | uniform white and black, no stripes; rails down after each |
 | S5 geometry | corner marker + 4-px column stripes | says which corner the marker is in, whether stripes are clean | rotation and in-byte pixel order fixed |
 | S6 modes | GRAY ramp, FAST page flips, region update | watches flips and the region | durations within 10 % of §3.2 + power; no change outside the region |

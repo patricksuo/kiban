@@ -92,7 +92,8 @@ Details and sequences in design/004 §1.3, §3.3, §4. Datasheet: TI TPS65185 SL
   (`0x40000000`–`0x44000000`). That the stock bootloader (IDF v6.1-dirty) set them is `[inference]`. Entry 15 is
   unused and unlocked on both cores; programming it on core 0 as NAPOT over the flash window, RX, cacheable,
   unlocked brings core 0 to 96 µs. Everything that runs from flash on core 0 was affected before the repair,
-  including the I²C driver (one register read took ≈ 3 ms instead of 0.45 ms).
+  including the I²C driver (one register read took ≈ 3 ms instead of 0.45 ms). The repair lives in
+  `examples/panel_spike_s31` only; `examples/probe_s31` runs without it.
 - CPU clock: 320 MHz, IDF 6.1.1's default for the S31 and also the vendor firmware's setting (its `sdkconfig`); the
   eFuse feature list above says 300 MHz.
 - I²C (IDF 6.1.1 `i2c_master`, after the repair): one TCA9555 register read 0.45 ms at 100 kHz, 0.15 ms at 400 kHz.
