@@ -14,8 +14,8 @@
 #include "plus_waveforms.h"
 
 // Where the earliest of the 4 pixels of a bus byte sits.
-//   1: bits 7..6 (then 5..4, 3..2, 1..0). The vendor driver does this on the S31
-//      ([source] VD/output_common/lut.c:153-163: "S31 的首像素对应 bits7:6").
+//   1: bits 7..6 (then 5..4, 3..2, 1..0). The vendor driver does this on the S31; its comment says the
+//      first pixel maps to bits 7:6 on the S31 ([source] VD/output_common/lut.c:153-163, design/004 §1.1).
 //   0: bits 1..0 (then 3..2, 5..4, 7..6).
 // [to-verify] on the glass in spike S5 (design/004 §7). This is the only place that decides it.
 #ifndef PHASE_BUS_PX0_MSB

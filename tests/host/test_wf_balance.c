@@ -226,6 +226,8 @@ int main(void)
     }
     CHECK(kmin[1] == 1);   // GL16 within 1 of a potential
     CHECK(kmin[0] == 1);   // GC16 within 1 too (the same-level -1/+1 alone forces k >= 1)
+    CHECK(kmin[2] == 1 && kmin[3] == 1);                   // DU, GL16 + DU
+    CHECK(kmin[4] == 2 && kmin[5] == 2 && kmin[6] == 2);   // any mix with GC16
 
     // Closed walks: exhaustive for L <= 4 (all 16 start levels), max-plus for longer.
     printf("closed walks, net range per number of transitions L (all starts | start = end = white 15):\n");
@@ -270,7 +272,18 @@ int main(void)
     for (int g = 0; g < 16; g++) {
         CHECK(loop[0][g] == (g == 4 ? -1 : g == 14 ? 1 : 0));   // white -GRAY-> g -FAST-> white
         CHECK(loop[1][g] == (g == 0 || g == 15 ? 0 : 1));        // black -GRAY-> g -FAST-> black
+        if (g >= 1 && g <= 14)                                    // white -CLEAN-> g -FAST-> white
+            CHECK(loop[2][g] == (g == 4 ? -2 : g == 14 ? 0 : -1));
+        CHECK(loop[3][g] == loop[0][g]);                          // white -GRAY-> g -GRAY-> white
     }
+    CHECK(net[GL][15][4] + net[GL][4][15] == -1);   // white -> 4 -> white in GL16: -1 per round trip
+    // Orientation and code set (also in test_phase_gen.c): no code 11; black -> white pushes only white.
+    for (int m = 0; m < N_MODE; m++)
+        for (unsigned p = 0; p < WF[m]->phases; p++) {
+            CHECK(plus_wf_code(WF[m], p, 0, 15) != PLUS_DRIVE_BLACK && plus_wf_code(WF[m], p, 15, 0) != PLUS_DRIVE_WHITE);
+            for (unsigned a = 0; a < 16; a++)
+                for (unsigned b = 0; b < 16; b++) CHECK(plus_wf_code(WF[m], p, a, b) != 3);
+        }
 
     printf("%s (%d failures)\n", failures ? "FAILED" : "OK", failures);
     return failures != 0;

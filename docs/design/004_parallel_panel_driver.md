@@ -206,13 +206,13 @@ feeder tasks, one per core (`VD/output_lcd/render_lcd.c:155-161`).
 
 The phase generator is a pure C function, also built for the host: a host test compares it with a per-pixel
 reference implementation for all three tables (§7 S0), and S3 measures it on the device with rails off. Host
-timing (Apple M2, clang -O3, not the S31): LUT build ≈ 40 µs, one full-screen phase (684 × 304 B) ≈ 0.15 ms
-`[measured on host]`; it only shows the loop shape, not the S31 budget.
+timing (`tests/host/bench_phase_gen.c` on an Apple M2, clang -O3; a host measurement, not the S31): LUT build
+≈ 40 µs, one full-screen phase (684 × 304 B) ≈ 0.15 ms. It only shows the loop shape, not the S31 budget.
 
 ### 3.4 Facts about the vendor tables
 
 Computed over all 256 (from, to) pairs of the committed tables by `tests/host/test_wf_balance.c`, which asserts
-every number below; `[source]`-derived:
+every number below (code set and orientation also in `test_phase_gen.c`); `[source]`-derived:
 
 - `my_waveform_gc.h` declares `[48][16][4]` but initialises 47 phases; phase 48 is all zero by C rules. Across all
   pairs the last drive is in phase 45 (GC16), 46 (GL16), 18 (DU): the tables end with 3, 2 and 2 idle phases.
@@ -394,7 +394,7 @@ volume +. No timed steps.
 
 | Stage | What | User does | Pass |
 |---|---|---|---|
-| S0 host | table import with notices; generator vs reference on host; balance check of §3.4 | — | **passed**: tables byte-identical to the vendor files (and to MindReset's); generator bit-exact against a per-pixel reference for all 116 phases (+ the past-the-end no-drive phase) of the three tables, all 65,536 LUT indices, random lines and region edge cases, for both `PHASE_BUS_PX0_MSB` values; §3.4 reproduced with two corrections (GC16 within 1 of a potential, not 2; GL16 drifts 0.5 per transition on repeated sequences). `cmake -S tests/host -B build/host && cmake --build build/host && ctest --test-dir build/host` |
+| S0 host | table import with notices; generator vs reference on host; balance check of §3.4 | — | **passed**: tables byte-identical to the vendor files (and to MindReset's); generator bit-exact against a per-pixel reference for all 116 phases (+ the past-the-end no-drive phase) of the three tables, all 65,536 LUT indices, random lines and region edge cases, for both `PHASE_BUS_PX0_MSB` values; every §3.4 number asserted by `test_wf_balance`. `cmake -S tests/host -B build/host && cmake --build build/host && ctest --test-dir build/host` |
 | S1 TPS wake | WAKEUP only: REVID, TMST read, UPSEQ read back, WAKEUP low; TCA output register at boot after an ESP reset | — | REVID answers; TMST plausible or "not fitted" decided; reset behaviour of the TCA known |
 | S2 rails, XOE low | full power-up/down without scanning; measure power-up and PWR_GOOD fall time; injected failures (PG deadline 0, I²C error at step 8) | — | PG within bound; INT1/INT2 clean; every injected failure ends with PWRUP, VCOM_CTRL, WAKEUP low (read back) |
 | S3 bus, rails off | full phase engine into the bus with rails off: SPV period by timestamps, late-slot count, generator time per core, PSRAM DMA underruns, 1,000 phases | — | period jitter < 1 %; zero late slots full screen at the chosen `T`; zero underruns (else bounce path) |

@@ -118,6 +118,19 @@ int main(void)
             }
         }
 
+    // Literal bus byte: all pixels black, only the first of the 4 pixels wants white, DU phase where 0 -> 15
+    // pushes white (DU leaves black -> black undriven). Expected 0x80 with PHASE_BUS_PX0_MSB = 1, 0x02 with 0.
+    {
+        unsigned p = 0;
+        while (p < plus_wf_du.phases && plus_wf_code(&plus_wf_du, p, 0, 15) != PLUS_DRIVE_WHITE) p++;
+        CHECK(p < plus_wf_du.phases);
+        const uint8_t g4[2] = {0x00, 0x00}, t4[2] = {0xF0, 0x00};
+        uint8_t byte = 0xA5;
+        phase_lut_build(lut, &plus_wf_du, p);
+        phase_line(&byte, 1, g4, t4, lut, 0, 1);
+        CHECK(byte == (PHASE_BUS_PX0_MSB ? 0x80 : 0x02));
+    }
+
     // Pair line: glass[i] = i >> 8, target[i] = i & 0xFF covers every LUT index, both nibble positions.
     for (unsigned i = 0; i < 2 * PAIR_OUT; i++) {
         pg[i] = (uint8_t)(i >> 8);
