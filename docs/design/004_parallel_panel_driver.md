@@ -403,7 +403,7 @@ volume +. No timed steps.
 | S6 modes | GRAY ramp, FAST page flips, region update | watches flips and the region | durations within 10 % of §3.2 + power; no change outside the region |
 | S7 calibration | §6 card | takes the photos, confirms the ramp | map built, `levels` known |
 | S8 abort | software abort at phase 20 of CLEAN, then recovery | watches the recovery result | rails down within bound; after recovery no visible ghost |
-| S9 soak | 200 mixed refreshes; static image 1 h then CLEAN | final look for retention | no late slots beyond stats limit; no visible retention |
+| S9 soak | 200 mixed refreshes; static image 1 h then CLEAN; 200 GRAY toggles of one region between white and level 4 (GL16 drift, §3.4) then CLEAN | final look for retention | no late slots beyond stats limit; no visible retention |
 
 ## 8. Open questions (each with the recommended default)
 
