@@ -420,12 +420,28 @@ static void bench_env_line(const char *suite)
 #define S1024(i) S256(i) S256((i) + 256) S256((i) + 512) S256((i) + 768)
 #define S4096(i) S1024(i) S1024((i) + 1024) S1024((i) + 2048) S1024((i) + 3072)
 
-/* 4,096 ops straight-line: larger than the 16 KB I-cache, so every call refetches its lines from flash */
+/* 4,096 ops straight-line: larger than the 16 KB I-cache of the ESP32-S3, so every call refetches its lines from flash */
 NOINL static uint32_t code_big(uint32_t x, uint32_t k)
 {
     S4096(0)
     return x;
 }
+
+#if CONFIG_IDF_TARGET_ESP32S31
+/* ESP32-S31: code_big is ≈ 30 KB here (RISC-V) and the ROM reports a 32 KB I-cache per core, so it nearly fits; the
+ * thrasher is twice as long (8,192 ops, ≈ 61 KB) */
+NOINL static uint32_t code_huge(uint32_t x, uint32_t k)
+{
+    S4096(0)
+    S4096(4096)
+    return x;
+}
+#define code_thrash code_huge
+#define CODE_THRASH_OPS 8192
+#else
+#define code_thrash code_big
+#define CODE_THRASH_OPS 4096
+#endif
 
 /* the same op stream as a 256-op loop body (≈ 1.4 KB), in flash and in IRAM */
 NOINL static uint32_t code_small_flash(uint32_t x, uint32_t k, uint32_t n)
@@ -462,6 +478,17 @@ static void suite_code(void)
     }
     pause_();
     bench_report(e, "code", "madd_stream", "where=flash\tbody=straight_4096", 65536, "op", t, v);
+#if CODE_THRASH_OPS != 4096
+    for (int r = 0; r < reps; r++) {
+        quiet_begin();
+        const uint32_t t0 = ticks();
+        for (int i = 0; i < 65536 / CODE_THRASH_OPS; i++) v = code_thrash(v, k);
+        t[r] = ticks() - t0;
+        quiet_end();
+    }
+    pause_();
+    bench_report(e, "code", "madd_stream", "where=flash\tbody=straight_8192", 65536, "op", t, v);
+#endif
     for (int r = 0; r < reps; r++) {
         quiet_begin();
         const uint32_t t0 = ticks();
@@ -480,18 +507,18 @@ static void suite_code(void)
     }
     pause_();
     bench_report(e, "code", "madd_stream", "where=iram\tbody=loop_256", 65536, "op", t, v);
-    /* one pass of the 256-op body, cold (right after code_big flushed the I-cache) and warm (called again) */
+    /* one pass of the 256-op body, cold (right after code_thrash flushed the I-cache) and warm (called again) */
     uint32_t tc[32], tw[32], ti[32];
     for (int r = 0; r < reps; r++) {
         quiet_begin();
-        v = code_big(v, k);
+        v = code_thrash(v, k);
         uint32_t t0 = ticks();
         v = code_small_flash(v, k, 1);
         tc[r] = ticks() - t0;
         t0 = ticks();
         v = code_small_flash(v, k, 1);
         tw[r] = ticks() - t0;
-        v = code_big(v, k);
+        v = code_thrash(v, k);
         t0 = ticks();
         v = code_small_iram(v, k, 1);
         ti[r] = ticks() - t0;
@@ -505,9 +532,9 @@ static void suite_code(void)
 
 /* ---- hog: a load on core 0 while the suites run on core 1 ----------------------------------------------------------
  * spin: a register loop in IRAM (touches no cache: the control); int: re-reads 32 KB of internal RAM; psram: streams
- * 1 MB of PSRAM (one word per 32 B); rodata: streams the 128 KB flash .rodata array; code: calls code_big (straight-line
- * flash code larger than the I-cache). Runs at priority 1 with interrupts on, and sleeps one tick every 100 ms so
- * IDLE0 feeds the task watchdog (≈ 90 % duty or more). */
+ * 1 MB of PSRAM (one word per 32 B); rodata: streams the 128 KB flash .rodata array; code: calls code_thrash
+ * (straight-line flash code larger than the I-cache). Runs at priority 1 with interrupts on, and sleeps one tick every
+ * 100 ms so IDLE0 feeds the task watchdog (≈ 90 % duty or more). */
 
 enum { HOG_NONE, HOG_SPIN, HOG_INT, HOG_PSRAM, HOG_RODATA, HOG_CODE, HOG_N };
 static const char *const k_hogs[HOG_N] = {"none", "spin", "int", "psram", "rodata", "code"};
@@ -547,7 +574,7 @@ static void hog_task(void *arg)
         case HOG_INT:
         case HOG_PSRAM:
         case HOG_RODATA: x += hog_read(s_hog_buf, s_hog_size); break;
-        case HOG_CODE: x = code_big(x, s_k); break;
+        case HOG_CODE: x = code_thrash(x, s_k); break;
         default: break;
         }
         s_hog_iter++;
