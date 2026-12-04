@@ -123,6 +123,9 @@ file opened `O_RDONLY` (fast-seek map) and `O_RDWR` (no map); 32 × (append 4 KB
 nothing pending; 50 × `open` / `close` / `stat` / `stat` of a missing name; a directory of 128 empty files (create,
 5 scans, stat each, 50 opens of a missing name, unlink each); cleanup check.
 
+The shared bench tree now also has a 96 KB chase point, a `dma` suite (only when named) and a `hog=` option (a load
+on core 0); they were added for the E-Ink 4 Plus (research/007) and have not been run on the E-Ink 4.
+
 ### 2.3 Safety and footprint
 
 - The sd suite writes **only** below `/sd/.kiban_bench/`: `w.bin` (≤ 1 MB, deleted after each write test), `r.bin`

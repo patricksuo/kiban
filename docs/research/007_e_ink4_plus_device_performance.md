@@ -15,9 +15,11 @@ Tool: `examples/bench_s31` (the sources of `examples/bench`, built for the S31).
   `[measured]`.
 - The E-Ink 4 columns are copied from research/004 §4 (IDF v6.0.2, 240 MHz, measured 2026-11-21). The shared bench
   tree changed since: `bench_env` gained the data-cache line (pointer-chase node size) and the eviction size, a 96 KB
-  chase point, and the `dma` suite and `hog=` option. With the S3 defaults the kernels compile to the same sizes as
-  before (`xtensa-esp32s3-elf-nm -S` of the old and new `examples/bench` builds; only the suite-name tables differ)
-  and the host driver gives the same `chk=` on the stride suite `[measured]`; the E-Ink 4 was not re-run.
+  chase point, and the `dma` suite (run only when named) and `hog=` option. With the S3 defaults the kernels compile
+  to the same sizes as before (`xtensa-esp32s3-elf-nm -S` of the earlier `examples/bench` build, IDF v6.0.2, and of
+  the new tree built with IDF v6.0.3; only the suite-name tables differ), and the host driver built from the old and
+  the new tree gives the same `chk=` on every line of the cpu, mem, stride, struct and alloc suites (chase's checksum
+  is a node address) `[measured]`. The E-Ink 4 was not re-run.
 
 ## 1. Platform facts the benchmark depends on
 
@@ -268,13 +270,21 @@ writes) compare cards as much as boards.
   17 ×), and ≈ 2 × slower in absolute time than on the E-Ink 4 (450 vs 218 ns per op). The other side: the I-cache is
   per core and twice as large (32 KB, 30 KB of straight-line code ran at 3.77), so a hot path up to ~30 KB per core
   stays resident and a busy core 0 does not evict it (§4.9). IRAM gains nothing over warm flash code.
-- **The cores share one path to external memory.** Core 0's flash traffic (`rodata` or `code` hog) makes core 1's
-  PSRAM misses ≈ 4 × slower (136 → 493–550 cycles) and core 1's flash misses ≈ 2 × slower, although flash and PSRAM
-  have separate MSPI controllers: a miss of one core waits behind a ≈ 3.7 µs flash line fill of the other. A PSRAM
-  stream on core 0 costs core 1 ≈ 1.8 × per PSRAM miss and **evicts core 1's 64 KB working set** from the shared
-  data cache (2 → 221 cycles; a 32 KB set mostly survives in the 2-way cache). I-cache fills on core 0 (`code` hog)
-  leave core 1's data cache alone (64 KB set: 2.00). A register loop or internal-RAM traffic on core 0 changes
-  nothing on core 1.
+- **Cache misses of the two cores interfere, asymmetrically** (measured; the mechanism is `[to-verify]`):
+  - Flash traffic on core 0 (`rodata` or `code` hog) makes core 1's **PSRAM** misses ≈ 3.6–4 × slower
+    (136 → 493–550 cycles), although flash and PSRAM have separate MSPI controllers. The added ≈ 360–410 cycles
+    (≈ 1.2 µs) are about a third of one flash line fill (≈ 1,200 cycles), so this is not strict one-miss-at-a-time
+    serialisation, and the flash hog itself keeps its rate (≈ 16 MB/s, as alone).
+  - The other direction is almost free: a PSRAM stream on core 0 leaves core 1's flash misses unchanged
+    (144 → 145 cycles per op, rodata 16.6 → 16.5 MB/s).
+  - Same-port pairs look like sharing: flash against flash 144 → 267–276 per op (the code hog drops to ≈ 530 ns
+    per op itself), PSRAM against PSRAM 136 → 241 per miss (the PSRAM hog sweeps 76 MB/s).
+  - A PSRAM stream on core 0 also **evicts core 1's 64 KB working set** from the shared data cache (2 → 221 cycles; a
+    32 KB set mostly survives in the 2-way cache). I-cache fills on core 0 (`code` hog) leave core 1's data cache
+    and its own I-cache contents alone (64 KB data set: 2.00; 30 KB of code: 3.77 → 4.34).
+  - A register loop or internal-RAM traffic on core 0 changes nothing on core 1.
+  - Consequence: on this board a core that streams flash (`.rodata` tables, code larger than the I-cache) slows the
+    other core's PSRAM work by up to 4 ×; keep such streams off the time-critical core's critical path.
 - **Arithmetic**: integer ops 3.5 cycles per dependent shift-xor-add step and multiply-add, no ILP visible
   (`alu_indep4` = `alu_dep`), 32-bit divide 14.6. Single-precision float including divide is hardware (4–5 cycles,
   divide 23: 3.4 × faster than the S3's ROM call). `double` is soft-float on both chips; on the Plus `double` add is
@@ -305,8 +315,11 @@ writes) compare cards as much as boards.
 - The cache sizes and ways are what the ROM's `Cache_Get_Mode` reports (an API the ROM header asks applications not to
   use) plus the measured fit and knee; the TRM was not checked.
 - `call_*` and `code` costs depend on code layout (see Provenance); they are orders of magnitude, not constants.
-- The hog duty cycle is ≈ 90 % or more (one 10 ms tick of sleep every 100 ms), so §4.9 medians show a loaded core 0,
-  not a constant load; maxima include unloaded intervals.
+- The hog duty cycle is ≈ 90 % or more (one 10 ms tick of sleep every 100 ms, `CONFIG_FREERTOS_HZ=100`), so §4.9
+  medians show a loaded core 0, not a constant load; maxima include unloaded intervals.
+- The dma suite times a blocking wait with core 1's cycle counter (checked against `esp_timer` only while busy). The
+  timed work it reports adds up to ≈ 2.6 s of its 3.4 s wall time, the rest being untimed buffer refills and checks,
+  so the counter did not stop while the core waited `[inference]`.
 - `alloc frag` and `sd cleanup` compare exact free-byte counts (`ok` can read 0 without a leak, see 004 §6).
 - SD figures depend on the card model and its state; the card here is not identified.
 
@@ -315,8 +328,9 @@ writes) compare cards as much as boards.
 - **Flash in QIO**: code and `.rodata` misses (≈ 3.7 µs per line) dominate anything that does not fit the caches.
   Whether the flash chip (JEDEC manufacturer 0x85) supports QIO, and what a QIO bootloader build would gain, is
   `[to-verify]`; changing the bootloader is a board decision (CLAUDE.md, research/005), not part of this baseline.
-- The `dma` and `hog=` measurements exist in the E-Ink 4 build but were not run there; on the S3 both cores share one
-  I-cache, so `hog=code` should evict core 1's hot code there `[inference]`.
+- The `dma` suite and `hog=` exist in the E-Ink 4 build but were never run there (whether the S3's heap gives
+  `MALLOC_CAP_SPIRAM | MALLOC_CAP_DMA` blocks is untested); on the S3 both cores share one I-cache, so `hog=code`
+  should evict core 1's hot code there `[inference]`.
 - PSRAM controller registers (`psram_clock`, `psram_sram_clk`) are recorded but not decoded into the actual bus clock.
 - The stride-256 penalty (§5) and the cheaper address-order walk point at PSRAM page or controller behaviour
   `[to-verify]`.

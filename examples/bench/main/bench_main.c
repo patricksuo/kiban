@@ -5,7 +5,8 @@
  *   bench [suite ...] [reps=N] [file=<path>] [hog=<kind>]
  *
  * Suites: cpu mem chase stride struct alloc (the portable kernels of bench_core.c), code (flash vs IRAM, I-cache
- * thrash), dma (GDMA async memcpy) and sd (card I/O through the VFS); `all` (the default) runs them in that order.
+ * thrash), dma (GDMA async memcpy) and sd (card I/O through the VFS); `all` (the default) runs them in that order,
+ * except dma, which runs only when named.
  * Each suite runs in its own task pinned to core 1 with its result lines deferred (printed after the task ends, so
  * console output never falls inside a measurement); each timed repetition of the CPU / memory / code kernels runs with
  * interrupts masked on that core. Every result line is "@BENCH\t<key=value ...>"; each suite starts with a phase=env
@@ -1137,6 +1138,8 @@ static void bench_task(void *p)
 
 static const char *const k_suites[] = {"cpu", "mem", "chase", "stride", "struct", "alloc", "code", "dma", "sd"};
 #define NSUITES (sizeof k_suites / sizeof k_suites[0])
+/* `all` (and no suite named) = the research/004 set; dma runs only when named (measured on the E-Ink 4 Plus only) */
+static int in_all(size_t k) { return strcmp(k_suites[k], "dma") != 0; }
 
 static int cmd_bench(int argc, char **argv)
 {
@@ -1172,7 +1175,7 @@ static int cmd_bench(int argc, char **argv)
         }
         int found = 0;
         for (size_t k = 0; k < NSUITES; k++)
-            if (!strcmp(argv[i], "all") || !strcmp(argv[i], k_suites[k])) {
+            if ((!strcmp(argv[i], "all") && in_all(k)) || !strcmp(argv[i], k_suites[k])) {
                 want[k] = 1;
                 found = any = 1;
             }
@@ -1182,7 +1185,7 @@ static int cmd_bench(int argc, char **argv)
         }
     }
     if (!any)
-        for (size_t k = 0; k < NSUITES; k++) want[k] = 1;
+        for (size_t k = 0; k < NSUITES; k++) want[k] = in_all(k);
     const int64_t t0 = esp_timer_get_time();
     int bad = 0;
     for (size_t k = 0; k < NSUITES; k++) {
