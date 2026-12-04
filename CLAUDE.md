@@ -4,7 +4,10 @@
 
 Board SDK for the Metalio E-Ink 4: ESP-IDF components, **pure C (no C++)**. Consumed by the product
 firmwares bunko (reader) and manabu (learning device) via `idf_component.yml`. Board logic from the
-vendor firmware and FreeInk SDK (both MIT) is ported file by file into C with attribution; GPL code is not used.
+vendor firmware and FreeInk SDK (both MIT) was ported into C with attribution for the E-Ink 4; GPL code is not used.
+Third-party code is taken with great caution: new work takes data (e.g. the E-Ink 4 Plus waveform tables, with
+their notices) and facts only, and the code is written from scratch; any new third-party code is listed to the
+user first.
 
 This repo is **public**. Never commit personal data, local absolute paths, device identity, Wi-Fi
 credentials, flash dumps, or names of the user's other projects.
@@ -23,6 +26,9 @@ Docs, code comments and commit messages in English. Conversation with the user i
   partition table v2 (`partitions/kiban_16mb_v2.csv`): apps go to `ota_0` @ `0x40000` (or `ota_1` @ `0x4c0000`), e.g.
   `esptool --after watchdog-reset write-flash 0x40000 build/<app>.bin`. Never write `0x9000`–`0xCFFF` (`vendor_nvs`).
   Changing the table needs an explicit decision.
+- E-Ink 4 Plus (ESP32-S31): stock bootloader @ `0x2000` and stock partition table stay; experiments go to `ota_1` @
+  `0x580000` and boot via `otatool.py switch_ota_partition --slot 1`; `--slot 0` returns to the stock app in `ota_0`.
+  Full stock backup is outside this repo (research/005).
 - The public API is the contract for both products: changing it requires stating the impact on bunko/manabu and bumping the version.
 - No product logic (layout, UI, content, playback policy).
 - Third-party repos are read-only references, shallow-cloned into `vendor/` (gitignored).
