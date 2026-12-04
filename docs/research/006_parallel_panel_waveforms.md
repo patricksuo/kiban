@@ -367,3 +367,10 @@ Suggested order: start with A for bring-up, build B as the shipping path, and pu
 Tables were compared by extracting every byte array from the C headers and checking for an exact match
 against reference arrays (vendor, MindReset, EPDiy, LilyGo). The script was a throwaway in the scratchpad,
 not committed. "Byte-identical" claims above come from that comparison or from `md5` of the hex token stream.
+
+## Decision (user, 2026-12-04)
+
+Use the vendor's 16-gray tables (GC16 / GL16 / DU) now, in the repo, with both notices (vendor MIT and the
+MindReset Apache-2.0 header) in the third-party notices. Gray non-linearity is handled by a level map between
+the 4 bpp framebuffer and the waveform levels, calibrated on the device. Option B (own generator) and C (factory
+LUT) come later, if measurements show a need; C is expected to be hard.
