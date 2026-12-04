@@ -671,7 +671,9 @@ NOINL static uint32_t k_memcpy(kc *c)
 static uint8_t *s_evict;
 static size_t s_evict_size;
 
-/* reads 64 KB of PSRAM (twice the data cache) so the next repetition starts cold */
+static size_t evict_bytes(const bench_env *e) { return e->evict_bytes ? e->evict_bytes : 64 * KB; }
+
+/* reads evict_bytes of PSRAM (twice the data cache) so the next repetition starts cold */
 static void evict(kc *c)
 {
     (void)c;
@@ -695,7 +697,7 @@ int bench_mem(const bench_env *e)
     const size_t si = int_size(e), sp = 1 * MB;
     uint8_t *a = e->alloc(si, BENCH_INT), *b = e->alloc(si, BENCH_INT);
     uint8_t *p1 = e->alloc(sp, BENCH_EXT), *p2 = e->alloc(sp, BENCH_EXT);
-    s_evict_size = 64 * KB;
+    s_evict_size = evict_bytes(e);
     s_evict = e->alloc(s_evict_size, BENCH_EXT);
     int bad = 0;
     if (!a || !b || !p1 || !p2 || !s_evict) {
@@ -770,7 +772,8 @@ out:
 
 /* ---- pointer chase ---------------------------------------------------------------------------------------------- */
 
-#define LINE 32u /* one node per data-cache line (CONFIG_ESP32S3_DATA_CACHE_LINE_SIZE) */
+static size_t s_line = 32; /* one node per data-cache line (bench_env.line; 32 = CONFIG_ESP32S3_DATA_CACHE_LINE_SIZE) */
+#define LINE s_line
 #define AUXW 4   /* the node's 32-bit word at byte 16: the permutation while building, the rmw counter after */
 
 NOINL static uint32_t k_chase(kc *c)
@@ -847,8 +850,9 @@ int bench_chase(const bench_env *e)
 {
     uint32_t t[MAXREPS];
     int bad = 0;
-    static const size_t ws_ext[] = {1 * KB,   2 * KB,   4 * KB,   8 * KB,   16 * KB, 24 * KB, 32 * KB, 48 * KB,
-                                    64 * KB,  128 * KB, 256 * KB, 512 * KB, 1 * MB,  2 * MB,  4 * MB};
+    static const size_t ws_ext[] = {1 * KB,  2 * KB,   4 * KB,   8 * KB,   16 * KB, 24 * KB, 32 * KB, 48 * KB,
+                                    64 * KB, 96 * KB,  128 * KB, 256 * KB, 512 * KB, 1 * MB, 2 * MB, 4 * MB};
+    s_line = e->line ? e->line : 32;
     size_t imax = 128 * KB;
     while (imax > 1 * KB && imax + 8 * KB > e->int_max) imax /= 2;
     uint8_t *ib = e->alloc(imax, BENCH_INT);
@@ -889,7 +893,7 @@ int bench_stride(const bench_env *e)
     char ex[96];
     const size_t si = int_size(e);
     uint8_t *a = e->alloc(si, BENCH_INT), *p = e->alloc(1 * MB, BENCH_EXT);
-    s_evict_size = 64 * KB;
+    s_evict_size = evict_bytes(e);
     s_evict = e->alloc(s_evict_size, BENCH_EXT);
     int bad = 0;
     if (!a || !p || !s_evict) {

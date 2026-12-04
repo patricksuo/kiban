@@ -24,7 +24,7 @@ typedef struct {
     void (*quiet_begin)(void); /* around each timed repetition (≤ ~50 ms); may be NULL */
     void (*quiet_end)(void);
     void (*pause)(void);       /* between measurements, outside timing (the device: let the idle tasks run) */
-    void *(*alloc)(size_t n, int where); /* 32-byte aligned; NULL on failure */
+    void *(*alloc)(size_t n, int where); /* aligned to the data-cache line (≥ 32 B); NULL on failure */
     void (*free)(void *p);
     /* the allocator suite's subjects: a plain (unaligned) allocation of that class and its free; the device:
      * heap_caps_malloc with MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT / MALLOC_CAP_SPIRAM */
@@ -35,6 +35,8 @@ typedef struct {
     size_t int_max;           /* the largest internal block the memory suites may take */
     int reps;                  /* repetitions per measurement (≥ 3) */
     const char *mem_name[2];   /* "int" / "psram" (the host driver uses the same names) */
+    size_t line;               /* data-cache line: one pointer-chase node per line; 0 = 32 (ESP32-S3) */
+    size_t evict_bytes;        /* PSRAM read before a cold repetition (≥ 2 × the data cache); 0 = 64 KB (ESP32-S3) */
 } bench_env;
 
 /* Platform: prints one result line "@BENCH\t<fields>" (fields: tab-separated key=value pairs). Never called inside a

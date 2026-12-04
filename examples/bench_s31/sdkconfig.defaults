@@ -1,0 +1,39 @@
+# kiban bench on the E-Ink 4 Plus (ESP32-S31): the device performance baseline (docs/research/007). The settings
+# below are the ones the published numbers were measured with; changing any of them changes the numbers.
+CONFIG_IDF_TARGET="esp32s31"
+CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
+CONFIG_ESPTOOLPY_FLASHMODE_DIO=y
+CONFIG_ESPTOOLPY_FLASHFREQ_80M=y
+# The stock layout: the bench lives in ota_1 (0x580000), the stock app in ota_0 stays bootable.
+CONFIG_PARTITION_TABLE_CUSTOM=y
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions_plus_stock.csv"
+CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y
+# Embedded 16 MB octal PSRAM at 200 MHz, as the vendor firmware sets it.
+CONFIG_SPIRAM=y
+CONFIG_SPIRAM_MODE_OCT=y
+CONFIG_SPIRAM_SPEED_200M=y
+CONFIG_SPIRAM_IGNORE_NOTFOUND=y
+# Required: the boot-time PSRAM test of 16 MB outruns the bootloader's 9 s watchdog.
+CONFIG_SPIRAM_MEMTEST=n
+# Never touch the stock NVS; no radio.
+CONFIG_ESP_WIFI_NVS_ENABLED=n
+CONFIG_ESP_PHY_CALIBRATION_AND_DATA_STORAGE=n
+CONFIG_BT_ENABLED=n
+# A crash must reboot, never halt.
+CONFIG_ESP_SYSTEM_PANIC_PRINT_REBOOT=y
+# Our bootloader on this board must not program PMA (research/005); kept consistent here although this project's
+# bootloader is never written to the device.
+CONFIG_BOOTLOADER_REGION_PROTECTION_ENABLE=n
+# Long, UTF-8 file names on the SD card (file= arguments).
+CONFIG_FATFS_LFN_HEAP=y
+CONFIG_FATFS_MAX_LFN=255
+CONFIG_FATFS_API_ENCODING_UTF_8=y
+CONFIG_FATFS_CODEPAGE_932=y
+CONFIG_ESP_MAIN_TASK_STACK_SIZE=8192
+# ---- measurement settings (as examples/bench) ----
+CONFIG_FATFS_USE_FASTSEEK=y
+CONFIG_FATFS_ALLOC_PREFER_EXTRAM=n
+# The clock and optimisation a release build would use (printed in every phase=env line); 320 MHz is IDF 6.1.1's
+# default for this chip and the vendor firmware's setting.
+CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_320=y
+CONFIG_COMPILER_OPTIMIZATION_PERF=y

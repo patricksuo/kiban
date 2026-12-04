@@ -1,14 +1,15 @@
 /*
- * kiban bench firmware: the device performance baseline (docs/research/004) as a serial console app.
+ * kiban bench firmware: the device performance baseline (docs/research/004, 007) as a serial console app.
  *
- *   mount [khz]                     remount the SD card (boot: 20 MHz; `mount 40000` for the 40 MHz bus)
- *   bench [suite ...] [reps=N] [file=<path>]
+ *   mount [khz]                     remount the SD card (E-Ink 4 boot: 20 MHz; `mount 40000` for the 40 MHz bus)
+ *   bench [suite ...] [reps=N] [file=<path>] [hog=<kind>]
  *
  * Suites: cpu mem chase stride struct alloc (the portable kernels of bench_core.c), code (flash vs IRAM, I-cache
- * thrash) and sd (card I/O through the VFS); `all` (the default) runs them in that order. Each suite runs in its own
- * task pinned to core 1 with its result lines deferred (printed after the task ends, so console output never falls
- * inside a measurement); each timed repetition of the CPU / memory / code kernels runs with interrupts masked on that
- * core. Every result line is "@BENCH\t<key=value ...>"; each suite starts with a phase=env line.
+ * thrash), dma (GDMA async memcpy) and sd (card I/O through the VFS); `all` (the default) runs them in that order.
+ * Each suite runs in its own task pinned to core 1 with its result lines deferred (printed after the task ends, so
+ * console output never falls inside a measurement); each timed repetition of the CPU / memory / code kernels runs with
+ * interrupts masked on that core. Every result line is "@BENCH\t<key=value ...>"; each suite starts with a phase=env
+ * line.
  *
  * Card safety: the sd suite writes only below BENCH_DIR and deletes everything it wrote before it returns, also on
  * errors. Peak card use ≈ 4.2 MB (a 4 MB read file, a 128 KB fsync file) plus a directory of 128 empty files; it
@@ -16,6 +17,16 @@
  * is only opened O_RDONLY for random reads and open timings; its path is not printed. The card is never formatted.
  *
  * Board safety as the probe: no NVS / Wi-Fi / BLE, no charger writes beyond kiban_board_init()'s policy, amplifier off.
+ *
+ * Two boards, one source (target-specific parts behind CONFIG_IDF_TARGET_*):
+ *  - E-Ink 4 (ESP32-S3, project examples/bench, docs/research/004): kiban board init, the kiban SD mount (1-bit),
+ *    the card mounted at boot.
+ *  - E-Ink 4 Plus (ESP32-S31, project examples/bench_s31, docs/research/007): no kiban component and no I²C at all
+ *    (no TCA9555 / TPS65185 / charger access); GPIO36 high first (USB on USB-Serial/JTAG), the panel's parallel-bus
+ *    GPIOs plain low outputs (XOE low); the card is not mounted at boot, only by `mount` (SDMMC slot 0, 4-bit,
+ *    GPIO 20–25, never formatted).
+ * Extra suites on both: dma (GDMA async memcpy between internal RAM and PSRAM) and hog=<kind> (a load task on core 0
+ * while the suites run on core 1: spin, int, psram, rodata, code), for cache and bus contention between the cores.
  */
 #include <dirent.h>
 #include <errno.h>
@@ -28,6 +39,7 @@
 #include <unistd.h>
 
 #include "bench_core.h"
+#include "esp_async_memcpy.h"
 #include "esp_attr.h"
 #include "esp_console.h"
 #include "esp_cpu.h"
@@ -35,7 +47,6 @@
 #include "esp_idf_version.h"
 #include "esp_log.h"
 #include "esp_memory_utils.h"
-#include "esp_ota_ops.h"
 #include "esp_rom_sys.h"
 #include "esp_system.h"
 #include "esp_timer.h"
@@ -43,14 +54,29 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
+#include "sdkconfig.h"
+#include "soc/soc.h"
+#include "soc/soc_caps.h"
+#include "soc/spi_mem_reg.h"
+#if CONFIG_IDF_TARGET_ESP32S3
+#include "esp_ota_ops.h"
 #include "kiban/board.h"
 #include "kiban/sdcard.h"
 #include "kiban_usb/usb_drive.h"
-#include "sdkconfig.h"
-#include "soc/soc.h"
-#include "soc/spi_mem_reg.h"
+#elif CONFIG_IDF_TARGET_ESP32S31
+#include "driver/gpio.h"
+#include "driver/sdmmc_host.h"
+#include "esp32s31/rom/cache.h"
+#include "esp_rom_gpio.h"
+#include "hal/cache_ll.h"
+#include "plus_pins.h"
+#include "soc/spi_mem_s_reg.h"
+#include "soc/gpio_sig_map.h"
+#else
+#error "bench: ESP32-S3 (E-Ink 4) or ESP32-S31 (E-Ink 4 Plus) only"
+#endif
 
-static const char *TAG = "bench";
+static const char *TAG __attribute__((unused)) = "bench";
 
 #define MNT "/sd"
 #define BENCH_DIR MNT "/.kiban_bench" /* the sd suite's scratch directory; nothing else on the card is written */
@@ -150,21 +176,72 @@ static void run_task_core(const char *name, uint32_t stack, void (*fn)(void *), 
 
 /* ---- SD card ------------------------------------------------------------------------------------------------------ */
 
+#if CONFIG_IDF_TARGET_ESP32S3
+static const sdmmc_card_t *sd_card(void) { return kiban_sd_card(); }
+static int sd_mounted(void) { return kiban_sd_mount_point() != NULL; }
+#define SD_BUS_WIDTH 1
+
+static esp_err_t sd_mount_raw(int khz)
+{
+    if (kiban_sd_mount_point()) kiban_sd_unmount();
+    return kiban_sd_mount(MNT, khz > 0 ? khz : 0);
+}
+#else
+/* E-Ink 4 Plus: SDMMC slot 0 on its IOMUX pins (CLK 24, CMD 25, D0–D3 20–23), 4-bit, internal pull-ups; the card is
+ * powered with the board (no switched rail). Never formatted. Slot 1's IOMUX pins (35–40) are panel / USB-switch pins
+ * and are never used. */
+static sdmmc_card_t *s_card;
+static const sdmmc_card_t *sd_card(void) { return s_card; }
+static int sd_mounted(void) { return s_card != NULL; }
+#define SD_BUS_WIDTH 4
+
+static esp_err_t sd_mount_raw(int khz)
+{
+    if (s_card) {
+        esp_vfs_fat_sdcard_unmount(MNT, s_card);
+        s_card = NULL;
+    }
+    static const gpio_num_t pins[] = {GPIO_NUM_24, GPIO_NUM_25, GPIO_NUM_20, GPIO_NUM_21, GPIO_NUM_22, GPIO_NUM_23};
+    for (size_t i = 0; i < sizeof pins / sizeof pins[0]; i++) gpio_hold_dis(pins[i]);
+    sdmmc_host_t host = SDMMC_HOST_DEFAULT();
+    host.slot = SDMMC_HOST_SLOT_0;
+    host.max_freq_khz = khz > 0 ? khz : SDMMC_FREQ_DEFAULT;
+    sdmmc_slot_config_t slot = SDMMC_SLOT_CONFIG_DEFAULT();
+    slot.clk = GPIO_NUM_24;
+    slot.cmd = GPIO_NUM_25;
+    slot.d0 = GPIO_NUM_20;
+    slot.d1 = GPIO_NUM_21;
+    slot.d2 = GPIO_NUM_22;
+    slot.d3 = GPIO_NUM_23;
+    slot.d4 = slot.d5 = slot.d6 = slot.d7 = GPIO_NUM_NC;
+    slot.cd = SDMMC_SLOT_NO_CD;
+    slot.wp = SDMMC_SLOT_NO_WP;
+    slot.width = 4;
+    slot.flags = SDMMC_SLOT_FLAG_INTERNAL_PULLUP;
+    const esp_vfs_fat_sdmmc_mount_config_t mc = {
+        .format_if_mount_failed = false, .max_files = 8, .allocation_unit_size = 16 * 1024};
+    sdmmc_card_t *card = NULL;
+    const esp_err_t err = esp_vfs_fat_sdmmc_mount(MNT, &host, &slot, &mc, &card);
+    s_card = err == ESP_OK ? card : NULL;
+    return err;
+}
+#endif
+
 static int card_khz(void)
 {
-    const sdmmc_card_t *c = kiban_sd_card();
+    const sdmmc_card_t *c = sd_card();
     return c ? c->real_freq_khz : 0;
 }
 
 static int sd_mount(int khz)
 {
-    if (kiban_sd_mount_point()) kiban_sd_unmount();
-    const esp_err_t err = kiban_sd_mount(MNT, khz > 0 ? khz : 0);
+    const esp_err_t err = sd_mount_raw(khz);
     if (err != ESP_OK) {
         printf("mount: %s\n", esp_err_to_name(err));
         return -1;
     }
-    printf("mounted %s, requested %d kHz, real %d kHz\n", MNT, khz > 0 ? khz : 20000, card_khz());
+    printf("mounted %s, requested %d kHz, real %d kHz, %d-bit\n", MNT, khz > 0 ? khz : 20000, card_khz(),
+           SD_BUS_WIDTH);
     return 0;
 }
 
@@ -185,9 +262,27 @@ static void quiet_begin(void) { portENTER_CRITICAL(&s_mux); }
 static void quiet_end(void) { portEXIT_CRITICAL(&s_mux); }
 static void pause_(void) { vTaskDelay(1); }
 
+/* data-cache geometry as configured (the env line also prints what the hardware reports, where it can) */
+#if CONFIG_IDF_TARGET_ESP32S3
+#define DCACHE_SIZE CONFIG_ESP32S3_DATA_CACHE_SIZE
+#define DCACHE_LINE CONFIG_ESP32S3_DATA_CACHE_LINE_SIZE
+#define ICACHE_SIZE CONFIG_ESP32S3_INSTRUCTION_CACHE_SIZE
+#define ICACHE_LINE CONFIG_ESP32S3_INSTRUCTION_CACHE_LINE_SIZE
+#define DCACHE_WAYS CONFIG_ESP32S3_DCACHE_ASSOCIATED_WAYS
+#define ICACHE_WAYS CONFIG_ESP32S3_ICACHE_ASSOCIATED_WAYS
+#else
+#define DCACHE_SIZE CONFIG_CACHE_L1_DCACHE_SIZE
+#define DCACHE_LINE CONFIG_CACHE_L1_DCACHE_LINE_SIZE
+#define ICACHE_SIZE CONFIG_CACHE_L1_ICACHE_SIZE
+#define ICACHE_LINE CONFIG_CACHE_L1_ICACHE_LINE_SIZE
+#define DCACHE_WAYS 0 /* not a Kconfig option on this chip: see dcache_ways_rom in the env line */
+#define ICACHE_WAYS 0
+#endif
+
 static void *alloc32(size_t n, int where)
 {
-    return heap_caps_aligned_alloc(32, n, where == BENCH_INT ? MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT : MALLOC_CAP_SPIRAM);
+    return heap_caps_aligned_alloc(DCACHE_LINE, n,
+                                   where == BENCH_INT ? MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT : MALLOC_CAP_SPIRAM);
 }
 
 static void *malloc_cls(size_t n, int where)
@@ -225,7 +320,9 @@ static void env_init(void)
                         .heap_info = heap_info,
                         .int_max = largest > 32768 ? largest - 24576 : largest / 4,
                         .reps = s_reps,
-                        .mem_name = {"int", "psram"}};
+                        .mem_name = {"int", "psram"},
+                        .line = DCACHE_LINE,
+                        .evict_bytes = 2 * DCACHE_SIZE};
     bench_ro_region = s_ro;
     bench_ro_size = sizeof s_ro;
     bench_ro_name = "rodata";
@@ -243,12 +340,21 @@ static void bench_env_line(const char *suite)
     const uint32_t c1 = ticks();
     const int64_t t1 = esp_timer_get_time();
     /* SPI0 (the cache's flash port): the read mode in effect, whoever set it */
+#if CONFIG_IDF_TARGET_ESP32S3
     const uint32_t ctrl = REG_READ(SPI_MEM_CTRL_REG(0)), clk = REG_READ(SPI_MEM_CLOCK_REG(0));
     const char *fmode = (ctrl & SPI_MEM_FREAD_QIO)    ? "qio"
                         : (ctrl & SPI_MEM_FREAD_QUAD) ? "qout"
                         : (ctrl & SPI_MEM_FREAD_DIO)  ? "dio"
                         : (ctrl & SPI_MEM_FREAD_DUAL) ? "dout"
                                                       : "slow";
+#else
+    const uint32_t ctrl = REG_READ(SPI_MEM_C_CTRL_REG), clk = REG_READ(SPI_MEM_C_CLOCK_REG);
+    const char *fmode = (ctrl & SPI_MEM_C_FREAD_QIO)    ? "qio"
+                        : (ctrl & SPI_MEM_C_FREAD_QUAD) ? "qout"
+                        : (ctrl & SPI_MEM_C_FREAD_DIO)  ? "dio"
+                        : (ctrl & SPI_MEM_C_FREAD_DUAL) ? "dout"
+                                                        : "slow";
+#endif
 #if CONFIG_COMPILER_OPTIMIZATION_PERF
     const char *opt = "O2";
 #elif CONFIG_COMPILER_OPTIMIZATION_SIZE
@@ -269,15 +375,36 @@ static void bench_env_line(const char *suite)
                "quad",
 #endif
                CONFIG_SPIRAM_SPEED, (unsigned)heap_caps_get_total_size(MALLOC_CAP_SPIRAM),
-               CONFIG_ESP32S3_DATA_CACHE_SIZE, CONFIG_ESP32S3_DATA_CACHE_LINE_SIZE,
-               CONFIG_ESP32S3_DCACHE_ASSOCIATED_WAYS, CONFIG_ESP32S3_INSTRUCTION_CACHE_SIZE,
-               CONFIG_ESP32S3_INSTRUCTION_CACHE_LINE_SIZE, CONFIG_ESP32S3_ICACHE_ASSOCIATED_WAYS,
+               DCACHE_SIZE, DCACHE_LINE, DCACHE_WAYS, ICACHE_SIZE, ICACHE_LINE, ICACHE_WAYS,
                CONFIG_ESPTOOLPY_FLASHMODE, CONFIG_ESPTOOLPY_FLASHFREQ, fmode, (unsigned)ctrl, (unsigned)clk,
                card_khz(), (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
                (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL),
                (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM),
                (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM), CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL,
                esp_ptr_in_drom(s_ro) ? 1 : 0);
+#if CONFIG_IDF_TARGET_ESP32S31
+    /* what the ROM reports for each L1 cache (ICache0 / ICache1 are per core, the DCache is one), autoload
+     * (hardware prefetch of the next line) per cache, the PSRAM controller (MSPI0 "S") registers, PMA entry 7 */
+    struct cache_mode mi0 = {.cache_type = CACHE_L1_ICACHE0}, mi1 = {.cache_type = CACHE_L1_ICACHE1},
+                      md = {.cache_type = CACHE_L1_DCACHE};
+    Cache_Get_Mode(&mi0);
+    Cache_Get_Mode(&mi1);
+    Cache_Get_Mode(&md);
+    uint32_t pma7;
+    __asm__ volatile("csrr %0, 0xBC7" : "=r"(pma7));
+    bench_emit("phase=env_plat\tsuite=%s\ticache0_rom=%u/%u/%u\ticache1_rom=%u/%u/%u\tdcache_rom=%u/%u/%u"
+               "\ticache_line_rom=%u\tdcache_line_rom=%u\ticache0_autoload=%d\ticache1_autoload=%d"
+               "\tdcache_autoload=%d\tpsram_ctrl=%08x\tpsram_clock=%08x\tpsram_sram_clk=%08x\tpsram_cache_sctrl=%08x"
+               "\tpma7_cfg=%08x\tsd_width=%d",
+               suite, (unsigned)mi0.cache_size, (unsigned)mi0.cache_line_size, (unsigned)mi0.cache_ways,
+               (unsigned)mi1.cache_size, (unsigned)mi1.cache_line_size, (unsigned)mi1.cache_ways,
+               (unsigned)md.cache_size, (unsigned)md.cache_line_size, (unsigned)md.cache_ways,
+               (unsigned)Cache_Get_L1_ICache_Line_Size(), (unsigned)Cache_Get_L1_DCache_Line_Size(),
+               (int)cache_ll_l1_is_icache_autoload_enabled(0), (int)cache_ll_l1_is_icache_autoload_enabled(1),
+               (int)cache_ll_l1_is_dcache_autoload_enabled(0), (unsigned)REG_READ(SPI_MEM_S_CTRL_REG),
+               (unsigned)REG_READ(SPI_MEM_S_CLOCK_REG), (unsigned)REG_READ(SPI_MEM_S_SRAM_CLK_REG),
+               (unsigned)REG_READ(SPI_MEM_S_CACHE_SCTRL_REG), (unsigned)pma7, SD_BUS_WIDTH);
+#endif
 }
 
 /* ---- code: flash vs IRAM, I-cache thrash ------------------------------------------------------------------------- */
@@ -374,6 +501,213 @@ static void suite_code(void)
     bench_report(e, "code", "call_256ops", "where=flash\tstate=cold_icache", 256, "op", tc, v);
     bench_report(e, "code", "call_256ops", "where=flash\tstate=warm", 256, "op", tw, v);
     bench_report(e, "code", "call_256ops", "where=iram\tstate=after_thrash", 256, "op", ti, v);
+}
+
+/* ---- hog: a load on core 0 while the suites run on core 1 ----------------------------------------------------------
+ * spin: a register loop in IRAM (touches no cache: the control); int: re-reads 32 KB of internal RAM; psram: streams
+ * 1 MB of PSRAM (one word per 32 B); rodata: streams the 128 KB flash .rodata array; code: calls code_big (straight-line
+ * flash code larger than the I-cache). Runs at priority 1 with interrupts on, and sleeps one tick every 100 ms so
+ * IDLE0 feeds the task watchdog (≈ 90 % duty or more). */
+
+enum { HOG_NONE, HOG_SPIN, HOG_INT, HOG_PSRAM, HOG_RODATA, HOG_CODE, HOG_N };
+static const char *const k_hogs[HOG_N] = {"none", "spin", "int", "psram", "rodata", "code"};
+static int s_hog = HOG_NONE;
+static volatile int s_hog_stop;
+static volatile uint32_t s_hog_iter, s_hog_x;
+static uint8_t *s_hog_buf;
+static size_t s_hog_size;
+static SemaphoreHandle_t s_hog_done;
+static int64_t s_hog_t0;
+
+NOINL IRAM_ATTR static uint32_t hog_spin(uint32_t x)
+{
+    for (int i = 0; i < 4096; i++) {
+        x = x * 1664525u + 1013904223u;
+        OPQ(x);
+    }
+    return x;
+}
+
+NOINL static uint32_t hog_read(const uint8_t *p, size_t n)
+{
+    const uint32_t *w = (const uint32_t *)p;
+    uint32_t s = 0;
+    for (size_t i = 0; i < n / 4; i += 8) s += w[i];
+    return s;
+}
+
+static void hog_task(void *arg)
+{
+    (void)arg;
+    uint32_t x = 1;
+    int64_t last = esp_timer_get_time();
+    while (!s_hog_stop) {
+        switch (s_hog) {
+        case HOG_SPIN: x = hog_spin(x); break;
+        case HOG_INT:
+        case HOG_PSRAM:
+        case HOG_RODATA: x += hog_read(s_hog_buf, s_hog_size); break;
+        case HOG_CODE: x = code_big(x, s_k); break;
+        default: break;
+        }
+        s_hog_iter++;
+        const int64_t now = esp_timer_get_time();
+        if (now - last > 100000) {
+            vTaskDelay(1);
+            last = esp_timer_get_time();
+        }
+    }
+    s_hog_x = x;
+    xSemaphoreGive(s_hog_done);
+    vTaskDelete(NULL);
+}
+
+static int hog_start(void)
+{
+    if (s_hog == HOG_NONE) return 0;
+    s_hog_size = 0;
+    s_hog_buf = NULL;
+    if (s_hog == HOG_INT) s_hog_size = 32 * 1024;
+    if (s_hog == HOG_PSRAM) s_hog_size = 1024 * 1024;
+    if (s_hog_size) {
+        s_hog_buf = alloc32(s_hog_size, s_hog == HOG_INT ? BENCH_INT : BENCH_EXT);
+        if (!s_hog_buf) return -1;
+        memset(s_hog_buf, 0x5A, s_hog_size);
+    }
+    if (s_hog == HOG_RODATA) {
+        s_hog_buf = (uint8_t *)(uintptr_t)s_ro;
+        s_hog_size = sizeof s_ro;
+    }
+    s_hog_stop = 0;
+    s_hog_iter = 0;
+    if (!s_hog_done) s_hog_done = xSemaphoreCreateBinary();
+    s_hog_t0 = esp_timer_get_time();
+    if (xTaskCreatePinnedToCore(hog_task, "hog", 4096, NULL, 1, NULL, 0) != pdPASS) return -1;
+    vTaskDelay(2); /* let it start */
+    return 0;
+}
+
+static void hog_stop(const char *suite)
+{
+    if (s_hog == HOG_NONE) return;
+    s_hog_stop = 1;
+    xSemaphoreTake(s_hog_done, portMAX_DELAY);
+    const int64_t us = esp_timer_get_time() - s_hog_t0;
+    const double bytes = (double)s_hog_iter * (double)s_hog_size; /* bytes swept (every 32 B touched) */
+    printf("@BENCH\tphase=hog_done\tsuite=%s\thog=%s\tcore=0\titer=%u\tms=%lld\titer_per_ms=%.2f\tswept_mb_s=%.2f\n",
+           suite, k_hogs[s_hog], (unsigned)s_hog_iter, (long long)(us / 1000), us ? s_hog_iter * 1000.0 / us : 0.0,
+           s_hog_size && us ? bytes / us : 0.0);
+    if (s_hog == HOG_INT || s_hog == HOG_PSRAM) heap_caps_free(s_hog_buf);
+    s_hog_buf = NULL;
+}
+
+/* ---- dma: GDMA async memcpy, internal RAM and PSRAM ------------------------------------------------------------------
+ * One request of `chunk` bytes at a time, waited for (completion callback → semaphore); cycles on core 1 from the first
+ * request to the last completion, interrupts on (the completion is an interrupt on this core). The last chunk of each
+ * repetition is compared with its source (ok=). */
+
+static SemaphoreHandle_t s_dma_sem;
+
+static IRAM_ATTR bool dma_done_cb(async_memcpy_handle_t h, async_memcpy_event_t *ev, void *arg)
+{
+    (void)h;
+    (void)ev;
+    (void)arg;
+    BaseType_t woken = pdFALSE;
+    xSemaphoreGiveFromISR(s_dma_sem, &woken);
+    return woken == pdTRUE;
+}
+
+static int dma_case(async_memcpy_handle_t h, const char *engine, const char *dir, uint8_t *dst, size_t dsz,
+                    uint8_t *src, size_t ssz, size_t chunk, size_t total)
+{
+    uint32_t t[32];
+    char ex[128];
+    const int reps = s_reps < 3 ? 3 : s_reps > 31 ? 31 : s_reps;
+    int bad = 0;
+    esp_err_t err = ESP_OK;
+    for (int r = 0; r < reps; r++) {
+        size_t d = 0, s = 0, ld = 0, ls = 0;
+        const uint32_t t0 = ticks();
+        for (size_t done = 0; done + chunk <= total; done += chunk) {
+            err = esp_async_memcpy(h, dst + d, src + s, chunk, dma_done_cb, NULL);
+            if (err != ESP_OK || xSemaphoreTake(s_dma_sem, pdMS_TO_TICKS(1000)) != pdTRUE) {
+                bad = 1;
+                break;
+            }
+            ld = d;
+            ls = s;
+            d += chunk;
+            if (d + chunk > dsz) d = 0;
+            s += chunk;
+            if (s + chunk > ssz) s = 0;
+        }
+        t[r] = ticks() - t0;
+        if (bad) break;
+        if (memcmp(dst + ld, src + ls, chunk) != 0) bad = 1;
+        /* new source data for the next repetition, so a stale cache line cannot pass the check */
+        for (size_t i = 0; i < ssz; i += 64) src[i] = (uint8_t)(src[i] + 1u + (uint8_t)r);
+    }
+    snprintf(ex, sizeof ex, "engine=%s\tdir=%s\tchunk=%u\tok=%d%s%s", engine, dir, (unsigned)chunk, !bad,
+             err != ESP_OK ? "\terr=" : "", err != ESP_OK ? esp_err_to_name(err) : "");
+    if (bad) bench_emit("suite=dma\tname=memcpy\t%s", ex);
+    else bench_report(&s_env, "dma", "memcpy", ex, (double)(total / chunk * chunk), "B", t, (uint32_t)dst[0]);
+    pause_();
+    return bad;
+}
+
+static int suite_dma(void)
+{
+    const size_t isz = 32 * 1024, psz = 1024 * 1024;
+    uint8_t *ia = heap_caps_aligned_alloc(64, isz, MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA);
+    uint8_t *ib = heap_caps_aligned_alloc(64, isz, MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA);
+    uint8_t *pa = heap_caps_aligned_alloc(64, psz, MALLOC_CAP_SPIRAM | MALLOC_CAP_DMA);
+    uint8_t *pb = heap_caps_aligned_alloc(64, psz, MALLOC_CAP_SPIRAM | MALLOC_CAP_DMA);
+    int bad = 0;
+    if (!s_dma_sem) s_dma_sem = xSemaphoreCreateBinary();
+    if (!ia || !ib || !pa || !pb || !s_dma_sem) {
+        bench_emit("suite=dma\tname=error\treason=no_memory");
+        bad = 1;
+        goto out;
+    }
+    for (size_t i = 0; i < isz; i++) ia[i] = (uint8_t)(i * 7u);
+    for (size_t i = 0; i < psz; i++) pa[i] = (uint8_t)(i * 13u);
+    static const struct {
+        const char *name;
+        esp_err_t (*install)(const async_memcpy_config_t *, async_memcpy_handle_t *);
+    } eng[] = {
+#if SOC_AHB_GDMA_SUPPORTED
+        {"gdma_ahb", esp_async_memcpy_install_gdma_ahb},
+#endif
+#if SOC_AXI_GDMA_SUPPORTED
+        {"gdma_axi", esp_async_memcpy_install_gdma_axi},
+#endif
+    };
+    for (size_t k = 0; k < sizeof eng / sizeof eng[0]; k++) {
+        async_memcpy_config_t cfg = ASYNC_MEMCPY_DEFAULT_CONFIG();
+        async_memcpy_handle_t h = NULL;
+        const esp_err_t err = eng[k].install(&cfg, &h);
+        if (err != ESP_OK) {
+            bench_emit("suite=dma\tname=error\tengine=%s\treason=install\terr=%s", eng[k].name, esp_err_to_name(err));
+            bad++;
+            continue;
+        }
+        static const size_t chunks[] = {4096, 32768};
+        for (size_t c = 0; c < 2; c++) {
+            const size_t ch = chunks[c];
+            bad += dma_case(h, eng[k].name, "int_to_int", ib, isz, ia, isz, ch, 1024 * 1024);
+            bad += dma_case(h, eng[k].name, "psram_to_int", ib, isz, pa, psz, ch, psz);
+            bad += dma_case(h, eng[k].name, "int_to_psram", pb, psz, ia, isz, ch, psz);
+            bad += dma_case(h, eng[k].name, "psram_to_psram", pb, psz, pa, psz, ch, psz);
+        }
+        esp_async_memcpy_uninstall(h);
+    }
+out:
+    heap_caps_free(ia);
+    heap_caps_free(ib);
+    heap_caps_free(pa);
+    heap_caps_free(pb);
+    return bad;
 }
 
 /* ---- sd ---------------------------------------------------------------------------------------------------------- */
@@ -498,7 +832,7 @@ static void sd_rand_read(const char *label, int fd, size_t size, uint8_t *buf, s
 
 static void suite_sd(void)
 {
-    if (!kiban_sd_mount_point()) {
+    if (!sd_mounted()) {
         bench_emit("suite=sd\tname=error\treason=not_mounted");
         return;
     }
@@ -758,6 +1092,8 @@ static void bench_task(void *p)
     job *j = p;
     env_init();
     bench_env_line(j->name);
+    if (s_hog != HOG_NONE) bench_emit("phase=hog\tsuite=%s\thog=%s\thog_core=0\tbench_core=%d", j->name, k_hogs[s_hog],
+                                      (int)xPortGetCoreID());
     const int64_t t0 = esp_timer_get_time();
     if (!strcmp(j->name, "cpu")) j->bad = bench_cpu(&s_env);
     else if (!strcmp(j->name, "mem")) j->bad = bench_mem(&s_env);
@@ -766,12 +1102,13 @@ static void bench_task(void *p)
     else if (!strcmp(j->name, "struct")) j->bad = bench_struct(&s_env);
     else if (!strcmp(j->name, "alloc")) j->bad = bench_alloc(&s_env);
     else if (!strcmp(j->name, "code")) suite_code();
+    else if (!strcmp(j->name, "dma")) j->bad = suite_dma();
     else if (!strcmp(j->name, "sd")) suite_sd();
     bench_emit("phase=suite_done\tsuite=%s\tbad=%d\tms=%lld", j->name, j->bad,
                (long long)((esp_timer_get_time() - t0) / 1000));
 }
 
-static const char *const k_suites[] = {"cpu", "mem", "chase", "stride", "struct", "alloc", "code", "sd"};
+static const char *const k_suites[] = {"cpu", "mem", "chase", "stride", "struct", "alloc", "code", "dma", "sd"};
 #define NSUITES (sizeof k_suites / sizeof k_suites[0])
 
 static int cmd_bench(int argc, char **argv)
@@ -779,7 +1116,19 @@ static int cmd_bench(int argc, char **argv)
     int want[NSUITES] = {0}, any = 0;
     s_reps = 7;
     s_file[0] = 0;
+    s_hog = HOG_NONE;
     for (int i = 1; i < argc; i++) {
+        if (!strncmp(argv[i], "hog=", 4)) {
+            int h = -1;
+            for (int k = 0; k < HOG_N; k++)
+                if (!strcmp(argv[i] + 4, k_hogs[k])) h = k;
+            if (h < 0) {
+                printf("unknown hog: %s (none spin int psram rodata code)\n", argv[i] + 4);
+                return 1;
+            }
+            s_hog = h;
+            continue;
+        }
         if (!strncmp(argv[i], "reps=", 5)) {
             s_reps = atoi(argv[i] + 5);
             if (s_reps < 3) s_reps = 3;
@@ -812,7 +1161,12 @@ static int cmd_bench(int argc, char **argv)
     for (size_t k = 0; k < NSUITES; k++) {
         if (!want[k]) continue;
         job j = {.name = k_suites[k]};
+        if (hog_start() != 0) {
+            printf("hog %s: cannot start\n", k_hogs[s_hog]);
+            return 1;
+        }
         run_task_core("bench", BENCH_STACK, bench_task, &j, BENCH_CORE);
+        hog_stop(j.name);
         bad += j.bad;
     }
     bench_emit("phase=done\tbad=%d\tms=%lld", bad, (long long)((esp_timer_get_time() - t0) / 1000));
@@ -832,8 +1186,27 @@ static int cmd_reboot(int argc, char **argv)
     return 0;
 }
 
+#if CONFIG_IDF_TARGET_ESP32S31
+/* E-Ink 4 Plus: the panel's parallel-bus and gate GPIOs as plain low outputs (XOE low), as the panel spike leaves
+ * them; nothing else of the panel (no I²C: TCA9555, TPS65185) is touched. */
+static void plus_panel_pins_low(void)
+{
+    static const int pins[] = {PLUS_PIN_XOE, PLUS_PIN_MODE, PLUS_PIN_SPV, PLUS_PIN_CKV, PLUS_PIN_XSTL, PLUS_PIN_XLE,
+                               PLUS_PIN_XCL, PLUS_PIN_BORDER, PLUS_PIN_D0, PLUS_PIN_D0 + 1, PLUS_PIN_D0 + 2,
+                               PLUS_PIN_D0 + 3, PLUS_PIN_D0 + 4, PLUS_PIN_D0 + 5, PLUS_PIN_D0 + 6, PLUS_PIN_D0 + 7};
+    for (size_t i = 0; i < sizeof pins / sizeof pins[0]; i++) {
+        gpio_set_level(pins[i], 0);
+        const gpio_config_t c = {.pin_bit_mask = 1ULL << pins[i], .mode = GPIO_MODE_OUTPUT};
+        gpio_config(&c);
+        gpio_set_level(pins[i], 0);
+        esp_rom_gpio_connect_out_signal(pins[i], SIG_GPIO_OUT_IDX, false, false);
+    }
+}
+#endif
+
 void app_main(void)
 {
+#if CONFIG_IDF_TARGET_ESP32S3
     kiban_board_cfg_t bcfg = KIBAN_BOARD_CFG_DEFAULT();
     const esp_err_t err = kiban_board_init(&bcfg);
     if (err != ESP_OK) ESP_LOGE(TAG, "board init failed: %s (console still starts)", esp_err_to_name(err));
@@ -842,6 +1215,13 @@ void app_main(void)
     /* Give the USB PHY to USB-Serial/JTAG in case a reset left it on OTG (USB drive mode). */
     kiban_usb_drive_stop();
     sd_mount(0);
+#else
+    /* USB-C on USB-Serial/JTAG: GPIO36 (ANA_SW) high, level before direction so the switch never sees low. */
+    gpio_set_level(GPIO_NUM_36, 1);
+    gpio_set_direction(GPIO_NUM_36, GPIO_MODE_OUTPUT);
+    plus_panel_pins_low();
+    /* the card is mounted only by the `mount` command */
+#endif
 
     esp_console_repl_t *repl = NULL;
     esp_console_repl_config_t rc = ESP_CONSOLE_REPL_CONFIG_DEFAULT();
@@ -852,10 +1232,11 @@ void app_main(void)
     esp_console_register_help_command();
     const esp_console_cmd_t cmds[] = {
         {.command = "bench",
-         .help = "bench [all|cpu|mem|chase|stride|struct|alloc|code|sd ...] [reps=N] [file=<path>]: device "
-                 "performance baseline (docs/research/004), \"@BENCH\" lines; each suite pinned to core 1, interrupts "
-                 "off per timed repetition; sd writes only below " BENCH_DIR " and removes it; file= is an optional "
-                 "existing file (> 64 KB) read O_RDONLY for random reads",
+         .help = "bench [all|cpu|mem|chase|stride|struct|alloc|code|dma|sd ...] [reps=N] [file=<path>] [hog=<kind>]: "
+                 "device performance baseline (docs/research/004, 007), \"@BENCH\" lines; each suite pinned to core 1, "
+                 "interrupts off per timed repetition; sd writes only below " BENCH_DIR " and removes it; file= is an "
+                 "optional existing file (> 64 KB) read O_RDONLY for random reads; hog= none|spin|int|psram|rodata|code "
+                 "loads core 0 during the suites",
          .func = cmd_bench},
         {.command = "mount",
          .help = "mount [khz]: remount the card at " MNT " (20000 default, 40000 high speed)",
