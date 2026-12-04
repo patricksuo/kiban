@@ -28,6 +28,7 @@ static struct {
     const plus_engine_cfg_t *cfg;
     size_t split;
     volatile uint32_t w_gen_us, w_sync_us;
+    volatile esp_err_t w_sync_err;
     // slot state (ISR <-> coordinator)
     volatile int ready_phase;      // highest phase whose buffer is complete and written back
     volatile unsigned next_phase;  // next phase to scan
@@ -51,7 +52,7 @@ static void worker(void *arg)
         int64_t t0 = esp_timer_get_time();
         gen_lines(c, e.job_out, e.split, c->lines);
         int64_t t1 = esp_timer_get_time();
-        esp_cache_msync(e.job_out + e.split * c->line_bytes, (c->lines - e.split) * (size_t)c->line_bytes,
+        e.w_sync_err = esp_cache_msync(e.job_out + e.split * c->line_bytes, (c->lines - e.split) * (size_t)c->line_bytes,
                         ESP_CACHE_MSYNC_FLAG_DIR_C2M);
         int64_t t2 = esp_timer_get_time();
         e.w_gen_us = (uint32_t)(t1 - t0);
@@ -110,10 +111,14 @@ static bool generate(const plus_engine_cfg_t *c, unsigned k)
     xSemaphoreGive(e.go);
     gen_lines(c, e.job_out, 0, e.split);
     int64_t t2 = esp_timer_get_time();
-    esp_cache_msync(e.job_out, e.split * (size_t)c->line_bytes, ESP_CACHE_MSYNC_FLAG_DIR_C2M);
+    esp_err_t sync_err = esp_cache_msync(e.job_out, e.split * (size_t)c->line_bytes, ESP_CACHE_MSYNC_FLAG_DIR_C2M);
     int64_t t3 = esp_timer_get_time();
     if (xSemaphoreTake(e.done, pdMS_TO_TICKS(WAIT_MS)) != pdTRUE) return false;
     int64_t t4 = esp_timer_get_time();
+    if (sync_err != ESP_OK || e.w_sync_err != ESP_OK) {   // never scan a buffer that may not have reached PSRAM
+        st->msync_errors++;
+        return false;
+    }
     __atomic_thread_fence(__ATOMIC_SEQ_CST);
     e.ready_phase = (int)k;
 

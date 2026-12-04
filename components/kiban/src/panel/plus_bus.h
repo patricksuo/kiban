@@ -20,7 +20,8 @@ typedef struct {
     uint8_t xle_clocks;       // HSYNC width: 9
     uint8_t front_porch;      // clocks between XLE and data: 4
     uint16_t tail_clocks;     // clocks after data: 21 (line = 338 clocks = 16.9 us; >= 10 required)
-    uint16_t ckv_extra_lines; // CKV pulses beyond `lines` (vertical blank lines): 2
+    uint16_t ckv_extra_lines; // CKV pulses beyond `lines`: 5 (vendor: lines + 5) covers the 2 blank lines and the
+                              // ~2 lines by which the LCD starts after CKV
     bool route_pads;          // false: everything runs, but no peripheral signal reaches a pad (pads stay low)
 } plus_bus_cfg_t;
 

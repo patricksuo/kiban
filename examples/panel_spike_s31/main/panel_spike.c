@@ -30,7 +30,7 @@
 #define PIN_SDA 0
 #define PIN_SCL 1
 #define ADDR_GAUGE 0x55
-#define DEFAULT_VCOM_MV 1200   // vendor default EPD_VCOM_MV ([source] VB/config.h:21)
+#define DEFAULT_VCOM_MV 1200   // vendor default EPD_VCOM_MV ([source] VB/config.h:20)
 
 static i2c_master_bus_handle_t s_bus;
 i2c_master_bus_handle_t spike_bus(void) { return s_bus; }
@@ -354,10 +354,11 @@ static int cmd_rawreset(int argc, char **argv)
 
 void app_main(void)
 {
-    core_probe_run(&s_probe_boot);
-    core0_flash_pma_fix();
     // Panel pins first: XOE low before anything else can happen.
     plus_pins_init_safe();
+    // Then the core 0 speed probe (kept as evidence) and the PMA repair.
+    core_probe_run(&s_probe_boot);
+    core0_flash_pma_fix();
     esp_ota_mark_app_valid_cancel_rollback();
     s_boot.reset_reason = (int)esp_reset_reason();
 
@@ -391,6 +392,7 @@ void app_main(void)
         {.command = "s3", .help = "s3 [hz] [phases] [route]: phase engine into the bus, rails off", .func = spike_s3_cmd},
         {.command = "reboot", .help = "esp_restart()", .func = cmd_reboot},
         {.command = "core", .help = "per-core speed (flash vs IRAM code) and PMA entries 7/15", .func = cmd_core},
+        {.command = "s3data", .help = "known patterns through both phase buffers, D0 edges counted (rails off)", .func = spike_s3data_cmd},
         {.command = "bench", .help = "LUT build + half phase on each core (no bus)", .func = spike_bench_cmd},
         {.command = "rawreset", .help = "software reset without shutdown handlers", .func = cmd_rawreset},
         {.command = "i2ct", .help = "time of one TCA register read", .func = cmd_i2ct},

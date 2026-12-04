@@ -20,6 +20,9 @@
 #include "freertos/task.h"
 #include "freertos/semphr.h"
 #include "phase_gen.h"
+#include "esp_cache.h"
+#include "esp_rom_gpio.h"
+#include "hal/lcd_periph.h"
 
 #include "plus_bus.h"
 #include "plus_engine.h"
@@ -198,7 +201,7 @@ int spike_s3_cmd(int argc, char **argv)
     }
 
     plus_bus_cfg_t bc = {.xcl_hz = 20000000, .line_bytes = LINE_BYTES, .lines = LINES, .xle_clocks = 9,
-                         .front_porch = 4, .tail_clocks = 21, .ckv_extra_lines = 2, .route_pads = route};
+                         .front_porch = 4, .tail_clocks = 21, .ckv_extra_lines = 5, .route_pads = route};
     esp_err_t err = plus_bus_init(&bc, buf);
     if (err) { printf("bus init: %s\n", esp_err_to_name(err)); goto out; }
     bus_up = true;
@@ -267,8 +270,8 @@ int spike_s3_cmd(int argc, char **argv)
            st.slots, st.phases_scanned, st.late, st.refused, st.final_zero);
     printf("SPV period over %u intervals: mean %.2f us (%.3f Hz), min %.0f, max %.0f, sd %.2f us; worst deviation %.3f %% of T\n",
            nd, mean, mean > 0 ? 1e6 / mean : 0, dmin, dmax, sd, jit);
-    printf("bus: frames %lu, underruns %lu, refused %lu\n", (unsigned long)bs.frames, (unsigned long)bs.underruns,
-           (unsigned long)bs.refused);
+    printf("bus: frames %lu, underruns %lu, refused %lu; msync errors %u\n", (unsigned long)bs.frames, (unsigned long)bs.underruns,
+           (unsigned long)bs.refused, st.msync_errors);
     if (route) printf("pad edges in the run: XLE %d (%.2f per frame), CKV %d (%.2f), SPV %d (%.2f)\n", x1,
                       bs.frames ? (double)x1 / bs.frames : 0, c1, bs.frames ? (double)c1 / bs.frames : 0, s1,
                       bs.frames ? (double)s1 / bs.frames : 0);
@@ -295,5 +298,69 @@ out:
     heap_caps_free(glass); heap_caps_free(target); heap_caps_free(buf[0]); heap_caps_free(buf[1]); heap_caps_free(ts);
     printf("after: rails %s, internal free %u\n", rails_off() ? "off (verified)" : "NOT VERIFIED OFF",
            (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
+    return rc;
+}
+
+// s3data: does the data reach the pads? D0 is routed through the GPIO matrix for this test (an edge counter on an
+// IOMUX pad would take the pad away from the LCD), each phase buffer is filled by the CPU with a known pattern,
+// written back with esp_cache_msync and scanned once; rising edges on D0 are counted. Rails off, XOE/MODE low.
+static int fill_scan_count(uint8_t *buf, int chain, size_t frame, uint8_t a, uint8_t b, uint8_t c, uint8_t d, cnt_t *k)
+{
+    for (size_t i = 0; i < frame; i += 4) { buf[i] = a; buf[i + 1] = b; buf[i + 2] = c; buf[i + 3] = d; }
+    esp_err_t err = esp_cache_msync(buf, frame, ESP_CACHE_MSYNC_FLAG_DIR_C2M);
+    if (err) { printf("msync: %s\n", esp_err_to_name(err)); return -1; }
+    int before = cnt_get(k);
+    plus_bus_start(chain);
+    int64_t t0 = esp_timer_get_time();
+    while (plus_bus_busy() && esp_timer_get_time() - t0 < 100000) vTaskDelay(1);
+    if (plus_bus_busy()) return -2;
+    return cnt_get(k) - before;
+}
+
+int spike_s3data_cmd(int argc, char **argv)
+{
+    (void)argc; (void)argv;
+    gpio_set_level(PLUS_PIN_XOE, 0);
+    gpio_set_level(PLUS_PIN_MODE, 0);
+    if (!rails_off()) { printf("refused: rails not verified off\n"); return 1; }
+    size_t frame = (size_t)LINES * LINE_BYTES;
+    uint8_t *buf[2] = {heap_caps_aligned_calloc(64, 1, frame, MALLOC_CAP_SPIRAM | MALLOC_CAP_DMA),
+                       heap_caps_aligned_calloc(64, 1, frame, MALLOC_CAP_SPIRAM | MALLOC_CAP_DMA)};
+    static cnt_t cd;
+    int rc = 1;
+    if (!buf[0] || !buf[1]) { printf("alloc failed\n"); goto out; }
+    plus_bus_cfg_t bc = {.xcl_hz = 20000000, .line_bytes = LINE_BYTES, .lines = LINES, .xle_clocks = 9,
+                         .front_porch = 4, .tail_clocks = 21, .ckv_extra_lines = 5, .route_pads = true};
+    if (plus_bus_init(&bc, buf) != ESP_OK) { printf("bus init failed\n"); goto out; }
+    if (!cd.u && cnt_new(&cd, PLUS_PIN_D0) != ESP_OK) { printf("PCNT failed\n"); plus_bus_deinit(); goto out; }
+    esp_rom_gpio_connect_out_signal(PLUS_PIN_D0, soc_lcd_rgb_signals[0].data_sigs[0], false, false);
+    struct { const char *name; int chain; uint8_t p[4]; long expect; } t[] = {
+        {"01 00 01 00, buffer 0", 0, {1, 0, 1, 0}, (long)LINES * LINE_BYTES / 2},
+        {"01 00 00 00, buffer 1", 1, {1, 0, 0, 0}, (long)LINES * LINE_BYTES / 4},
+        {"00 00 00 01, buffer 0 (rewritten)", 0, {0, 0, 0, 1}, (long)LINES * LINE_BYTES / 4},
+    };
+    rc = 0;
+    for (size_t i = 0; i < sizeof t / sizeof t[0]; i++) {
+        int n = fill_scan_count(buf[t[i].chain], t[i].chain, frame, t[i].p[0], t[i].p[1], t[i].p[2], t[i].p[3], &cd);
+        printf("pattern %s: D0 rising edges %d, expected %ld -> %s\n", t[i].name, n, t[i].expect,
+               n == t[i].expect ? "ok" : "MISMATCH");
+        if (n != t[i].expect) rc = 1;
+    }
+    int before = cnt_get(&cd);
+    plus_bus_start(PLUS_BUS_ZERO);
+    int64_t t0 = esp_timer_get_time();
+    while (plus_bus_busy() && esp_timer_get_time() - t0 < 100000) vTaskDelay(1);
+    int nz = cnt_get(&cd) - before;
+    printf("no-drive chain: D0 rising edges %d, expected 0 -> %s\n", nz, nz == 0 ? "ok" : "MISMATCH");
+    if (nz) rc = 1;
+    plus_bus_stats_t bs;
+    plus_bus_get_stats(&bs);
+    printf("underruns %lu\n", (unsigned long)bs.underruns);
+    plus_bus_deinit();
+out:
+    heap_caps_free(buf[0]); heap_caps_free(buf[1]);
+    gpio_set_level(PLUS_PIN_XOE, 0);
+    gpio_set_level(PLUS_PIN_MODE, 0);
+    printf("after: rails %s\n", rails_off() ? "off (verified)" : "NOT VERIFIED OFF");
     return rc;
 }

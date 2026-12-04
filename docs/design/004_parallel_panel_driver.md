@@ -323,7 +323,7 @@ TPS65185 write rules (`plus_tps_wr` refuses anything else without a bus transfer
   nonvolatile memory in the datasheet.
 - Allowed: ENABLE = 0x3F (rails, V3P3 switch and VCOM buffer on; ACTIVE/STANDBY bits clear; DS §8.6.2), VCOM1,
   VCOM2 as above, UPSEQ0/1, TMST1 = 0x80 (READ_THERM).
-- VCOM in S2 was −1.20 V (the vendor's default `EPD_VCOM_MV`, `VB/config.h:21`). The TPS's own power-up default is
+- VCOM in S2 was −1.20 V (the vendor's default `EPD_VCOM_MV`, `VB/config.h:20`). The TPS's own power-up default is
   0x07D = −1.25 V `[measured]`. The vendor firmware applies a per-unit calibrated value when it has one
   (`main/business/diagnostics/panel_vcom.cc`); this unit's value is not known to us `[to-verify]`.
 
