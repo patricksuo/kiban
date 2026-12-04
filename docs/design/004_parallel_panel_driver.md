@@ -297,7 +297,7 @@ typedef struct { int16_t x, y, w, h; } kiban_rect_t;          // portrait pixels
 typedef struct {
     uint16_t width, height;      // portrait: Plus 684 x 1216, E-Ink 4 480 x 800
     uint16_t ppi;                // Plus ~297, E-Ink 4 ~235 [inference]: from 4.7"/3.97" diagonals
-    uint8_t  fb_bpp;             // 4 on both boards: the submit format
+    uint8_t  fb_bpp;             // the board's native submit format: Plus 4; the E-Ink 4 keeps its own (§5.2)
     uint8_t  levels;             // distinct gray levels the panel shows (Plus: from calibration; E-Ink 4: 4)
     uint8_t  modes;              // bit per kiban_panel_mode_t
     uint8_t  region_modes;       // modes that honour a region (others refresh the whole screen)
@@ -321,24 +321,19 @@ esp_err_t kiban_panel_deinit(void);
 - `levels` is honest: if calibration finds fewer than 16 distinguishable levels, it says so, and the level map
   folds 16 inputs onto them.
 
-### 5.2 The E-Ink 4 behind the same API
+### 5.2 The E-Ink 4 keeps its path
 
-| `panel.h` | E-Ink 4 implementation (existing `epd.c`) |
-|---|---|
-| CLEAN | `KIBAN_EPD_MODE_FULL`, frame thresholded through the level map to 1 bpp |
-| GRAY | `kiban_epd_show_gray` (4 levels), whole screen only |
-| FAST | `KIBAN_EPD_MODE_PARTIAL`, 1 bpp, whole frame diff (region ignored) |
-| level map / threshold | the mono threshold for CLEAN and FAST (replaces bunko's black/white threshold); the level map folds 16 → 4 for GRAY |
-
-`epd.h` stays unchanged for E-Ink 4 builds. `panel.h` is additive: minor version bump; no break for bunko or
-manabu until they switch.
+Decided (user, 2026-12-04): the E-Ink 4 does **not** move to 4 bpp frames. Its `epd.h` path (1 bpp fast partial,
+1 bpp full, 2 bpp four-gray overlay) and bunko's 2 bpp framebuffer on it stay as they are. Each board takes frames
+in its own native format; `kiban_panel_caps()` reports it, and the Plus is the 4 bpp board. Whether the E-Ink 4
+also gets a thin `panel.h` wrapper around `epd.h` (same calls, native 1/2 bpp frames, no conversion) is decided
+with the board-selection doc, not here.
 
 ### 5.3 What changes for bunko (brief)
 
-`bk_gfx` becomes 4 bpp with the size from `kiban_panel_caps()` (font coverage 0..3 scaled × 5). The `to_fb1` and
-`to_fb2` conversions and the portrait mapping leave bunko. `display.c` calls `kiban_panel_submit` with a mode and a
-region; its refresh policy (when to CLEAN) stays product policy. manabu gets the same API. Layout for two screen
-sizes is the separate bunko UI doc.
+On the Plus `bk_gfx` draws 4 bpp at the size from `kiban_panel_caps()`; on the E-Ink 4 it stays 2 bpp. `bk_gfx`
+therefore supports both depths, chosen per board at build time. Layout for two screen sizes and the depth split in
+`bk_gfx` are in the separate bunko doc.
 
 ## 6. Level map and gray calibration
 
@@ -399,5 +394,5 @@ volume +. No timed steps.
 | Q10 | Peripheral | LCD_CAM RGB via LL; PARLIO only if S3 shows start jitter |
 | Q11 | Region on CLEAN | Allowed (flashes only the region) |
 | Q12 | Our deviations from the vendor power-up order (thermistor read in standby, VCOM written before the rails) | Vendor order for first light; deviations only after S2 shows they behave |
-| Q13 | The E-Ink 4 also takes 4 bpp submits (192 KB portrait frame in PSRAM, quantised by kiban) instead of its 1/2 bpp frames | Yes: one format for products; `epd.h` stays for direct use |
+| Q13 | The E-Ink 4 also takes 4 bpp submits | **Decided: no** (user, 2026-12-04). Each board keeps its native format; the E-Ink 4 path is unchanged (§5.2) |
 | Q14 | No retries and no restart inside kiban on power-up failure (the vendor retries 3 times, then restarts) | kiban returns the error; the product chooses retry or message |
