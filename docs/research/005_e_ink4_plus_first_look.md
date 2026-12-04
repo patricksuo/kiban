@@ -1,6 +1,8 @@
 # 005 Metalio E-Ink 4 Plus: first look
 
-Status: 2026-12-04, read-only probe of a stock unit over USB. Nothing written to flash.
+Status: 2026-12-04. Read-only probe of a stock unit over USB, then the panel spike (S1–S3) from `ota_1`; the stock
+app in `ota_0`, the bootloader, partition table and NVS are untouched; otadata changed only through
+`otatool.py switch_ota_partition`.
 
 ## Chip and memory [measured, esptool 5.7.0]
 
@@ -50,7 +52,7 @@ buffers must be budgeted against it.
 
 1. Confirm the recovery path (ROM download mode by keys) before writing anything.
 2. Port `examples/probe` to `esp32s31` (ESP-IDF 6.1.1): I²C scan, TCA9555, charger, gauge, RTC, touch.
-3. Parallel panel spike (own driver; EPDiy only as a reference).
+3. Parallel panel: S1–S3 passed; S4 first light next (design/004 §7).
 
 ## Probe on the device [measured, `examples/probe_s31`, 2026-12-04]
 
@@ -76,3 +78,30 @@ watchdog (reset every 8.75 s, saved PC in `s_test_psram`), so `CONFIG_SPIRAM_MEM
 - Motor on P03 (high = on) works.
 - Download mode by keys not confirmed: the stock "power off" is a standby, not a power cut, so the strapping
   pin is not sampled.
+
+## Panel power and CPU facts from the panel spike [measured, `examples/panel_spike_s31`, 2026-12-04]
+
+Details and sequences in design/004 §1.3, §3.3, §4. Datasheet: TI TPS65185 SLVSAQ8G (Sep 2017).
+
+- **Core 0 runs flash code uncached under the stock bootloader.** A 10k-iteration register loop in flash took
+  21,011 µs on core 0 and 95 µs on core 1 (the same loop in IRAM: 94 µs on both). The cycle counter runs at
+  320 MHz on both cores and masking interrupts changes nothing. Cause: core 0's PMA entries are all locked (L bit)
+  before the app runs and entry 7 is a NAPOT region over PSRAM (`0x50000000`, 64 MB, RWX), while IDF 6.1.1 puts
+  "TOR up to `0x44000000`, RX" there (`esp_hw_support/port/esp32s31/cpu_region_protect.c`) and gets it on core 1,
+  which the app configures itself. The app cannot rewrite locked entries, so on core 0 no entry matches flash
+  (`0x40000000`–`0x44000000`). That the stock bootloader (IDF v6.1-dirty) set them is `[inference]`. Entry 15 is
+  unused and unlocked on both cores; programming it on core 0 as NAPOT over the flash window, RX, cacheable,
+  unlocked brings core 0 to 96 µs. Everything that runs from flash on core 0 was affected before the repair,
+  including the I²C driver (one register read took ≈ 3 ms instead of 0.45 ms).
+- CPU clock: 320 MHz, IDF 6.1.1's default for the S31 and also the vendor firmware's setting (its `sdkconfig`); the
+  eFuse feature list above says 300 MHz.
+- I²C (IDF 6.1.1 `i2c_master`, after the repair): one TCA9555 register read 0.45 ms at 100 kHz, 0.15 ms at 400 kHz.
+- TPS65185: REVID 0x65 (TPS65185 1p2). Answers only while WAKEUP (TCA P02) is high. Power-up values in STANDBY:
+  `00:00 01:00 02:03 03:7d 04:00 05:7f 06:fe 07:00 08:00 09:e4 0a:55 0b:1e 0c:e0 0d:20 0e:78 0f:00 10:65`
+  (VCOM −1.25 V, ±15 V; VCOM2 reads 0x00 and INT_EN2 0xFE where the datasheet's reset values say 0x04 and 0xFF).
+- A thermistor is fitted on the TPS65185: 24 °C while the BQ27220 read 26 °C.
+- PWR_GOOD (TCA P07) reads 1 while the TPS sleeps and 0 in STANDBY; it is only meaningful while WAKEUP is high.
+- Rails with XOE low: P07 high 33.4 ms after PWRUP; P07 low ≈ 4 ms after PWRUP falls; all rails off after ≈ 182 ms.
+- TCA9555 outputs and configuration persist across ESP resets (system software reset, esptool reset into download
+  mode, USB reset): WAKEUP left high stayed high.
+- Not touched in any test: P05 (stayed on), P12, P13, P14, the charger, VCOM2 bits 7..1.

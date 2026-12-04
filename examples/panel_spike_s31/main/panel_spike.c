@@ -20,10 +20,8 @@
 #include "freertos/semphr.h"
 #include "esp_attr.h"
 #include "esp_cpu.h"
-#include "soc/cache_reg.h"
+#include "riscv/csr.h"
 #include "soc/soc.h"
-#include "soc/interrupts.h"
-#include "soc/reg_base.h"
 
 #include "plus_pins.h"
 #include "plus_power.h"
@@ -147,6 +145,7 @@ static int gauge_temp_dc(void)
 
 static void print_down(const plus_pwr_down_report_t *d)
 {
+    if (d->already_off) { printf("  power-down: already off (TCA out0 0x%02x)\n", d->out0); return; }
     printf("  power-down: err=%s pg_fell=%d after %lu us, PG reg first 0x%02x, rails off (PG&0xFA==0)=%d after %lu us,"
            " INT1 0x%02x INT2 0x%02x, TCA out0 0x%02x (ctrl bits %s)\n",
            esp_err_to_name(d->err), d->pg_fell, (unsigned long)d->pg_pin_fall_us, d->pg_reg_first, d->rails_reg_off,
@@ -229,18 +228,18 @@ static int cmd_s2(int argc, char **argv)
         .inject_fail_step = argc > 2 ? atoi(argv[2]) : 0,
     };
     if (argc > 3) c.pg_deadline_us = (uint32_t)strtoul(argv[3], NULL, 0);
-    printf("S2: hold %d ms, inject step %d, PG deadline %lu us, VCOM -%u mV\n", hold, c.inject_fail_step,
-           (unsigned long)c.pg_deadline_us, c.vcom_mv);
+    if (argc > 4) c.guard_ms = (uint32_t)strtoul(argv[4], NULL, 0);   // test: a guard shorter than the hold fires
+    printf("S2: hold %d ms, inject step %d, PG deadline %lu us, guard %lu ms, VCOM -%u mV\n", hold, c.inject_fail_step,
+           (unsigned long)c.pg_deadline_us, (unsigned long)c.guard_ms, c.vcom_mv);
     plus_pwr_up_report_t r;
     esp_err_t err = plus_pwr_up(&c, &r);
     print_up(&r);
     if (err == ESP_OK) {
         vTaskDelay(pdMS_TO_TICKS(hold));
         uint8_t i1 = 0, i2 = 0, pg = 0;
-        plus_tps_rd(0x07, &i1);
-        plus_tps_rd(0x08, &i2);
-        plus_tps_rd(0x0F, &pg);
-        printf("  during hold: INT1 0x%02x INT2 0x%02x PG 0x%02x\n", i1, i2, pg);
+        esp_err_t e1 = plus_tps_rd(0x07, &i1), e2 = plus_tps_rd(0x08, &i2), e3 = plus_tps_rd(0x0F, &pg);
+        if (e1 || e2 || e3) printf("  during hold: TPS does not answer (%s): asleep\n", esp_err_to_name(e1 ? e1 : e2 ? e2 : e3));
+        else printf("  during hold: INT1 0x%02x INT2 0x%02x PG 0x%02x\n", i1, i2, pg);
         plus_pwr_down_report_t d;
         plus_pwr_down(&d);
         print_down(&d);
@@ -251,99 +250,88 @@ static int cmd_s2(int argc, char **argv)
     return 0;
 }
 
-static volatile uint32_t s_spin_sink;
-static uint32_t spin_us(void)
+// Core 0 PMA repair under the stock bootloader [measured, 2026-12-04]: the stock bootloader (IDF v6.1-dirty)
+// leaves core 0's PMA entries locked, entry 7 = NAPOT over PSRAM instead of IDF 6.1.1's "TOR up to SOC_IROM_HIGH,
+// RX" (esp_hw_support/port/esp32s31/cpu_region_protect.c). The app cannot rewrite locked entries, so on core 0
+// no entry matches flash (0x40000000..0x44000000) and code and rodata in flash run uncached there (about 160x
+// slower than on core 1). Entry 15 is unused and unlocked: it gets the flash window, RX, cacheable, not locked.
+// Core 1 is configured by the app itself and is not touched.
+static int s_pma_fix = -1;   // -1 not needed, 0 applied, 1 entry 15 busy
+static void core0_flash_pma_fix(void)
 {
-    int64_t t0 = esp_timer_get_time();
-    for (uint32_t i = 0; i < 1000000; i++) s_spin_sink += i;
-    return (uint32_t)(esp_timer_get_time() - t0);
+    uint32_t cfg7, cfg15;
+    __asm__ volatile("csrr %0, 0xBC7" : "=r"(cfg7));
+    __asm__ volatile("csrr %0, 0xBCF" : "=r"(cfg15));
+    if ((cfg7 & 0xC0000000u) == PMA_TOR) return;          // the app's own layout is in place
+    if (cfg15 != 0) { s_pma_fix = 1; return; }
+    PMA_ENTRY_SET_NAPOT(15, SOC_IROM_LOW, SOC_IROM_HIGH - SOC_IROM_LOW, PMA_NAPOT | PMA_EN | PMA_R | PMA_X);
+    s_pma_fix = 0;
 }
-static uint32_t s_spin_boot;
-static IRAM_ATTR uint32_t spin_iram_us(uint32_t n)
+
+// core: per-core speed of a 10k-iteration register loop placed in flash and in IRAM, and PMA entries 7 and 15.
+typedef struct {
+    uint32_t flash_us, iram_us, cfg7, addr7, cfg15, addr15;
+    int core;
+    SemaphoreHandle_t done;
+} core_probe_t;
+
+static uint32_t __attribute__((noinline)) flash_loop_us(void)
 {
+    uint32_t n = 10000;
     int64_t t0 = esp_timer_get_time();
-    for (uint32_t i = 0; i < n; i++) s_spin_sink += i;
-    return (uint32_t)(esp_timer_get_time() - t0);
-}
-typedef struct { uint32_t flash_us, iram_us, reg_us, reg_cycles; int core; SemaphoreHandle_t done; } spin_job_t;
-static void spin_task(void *arg)
-{
-    spin_job_t *j = arg;
-    int64_t t0 = esp_timer_get_time();
-    for (uint32_t i = 0; i < 100000; i++) s_spin_sink += i;
-    j->flash_us = (uint32_t)(esp_timer_get_time() - t0);
-    j->iram_us = spin_iram_us(100000);
-    // Register-only loop (no data memory access), with the cycle counter.
-    uint32_t c0 = esp_cpu_get_cycle_count();
-    t0 = esp_timer_get_time();
-    uint32_t n = 100000;
     __asm__ volatile("1: addi %0, %0, -1\n bnez %0, 1b" : "+r"(n));
-    j->reg_us = (uint32_t)(esp_timer_get_time() - t0);
-    j->reg_cycles = esp_cpu_get_cycle_count() - c0;
-    // Debug triggers of this hart (an instruction-count or execute trigger would stall every instruction).
-    uint32_t tc, mst;
-    __asm__ volatile("csrr %0, 0x7a5" : "=r"(tc));
-    __asm__ volatile("csrr %0, mstatus" : "=r"(mst));
-    printf("core %d: tcontrol %08lx mstatus %08lx\n", xPortGetCoreID(), (unsigned long)tc, (unsigned long)mst);
-    for (uint32_t i = 0; i < 4; i++) {
-        uint32_t d1, d2, rb;
-        __asm__ volatile("csrw 0x7a0, %0" ::"r"(i));
-        __asm__ volatile("csrr %0, 0x7a0" : "=r"(rb));
-        __asm__ volatile("csrr %0, 0x7a1" : "=r"(d1));
-        __asm__ volatile("csrr %0, 0x7a2" : "=r"(d2));
-        printf("core %d trigger %lu (tselect %lu): tdata1 %08lx tdata2 %08lx\n", xPortGetCoreID(),
-                       (unsigned long)i, (unsigned long)rb, (unsigned long)d1, (unsigned long)d2);
-    }
-    j->core = xPortGetCoreID();
-    xSemaphoreGive(j->done);
+    return (uint32_t)(esp_timer_get_time() - t0);
+}
+
+static IRAM_ATTR __attribute__((noinline)) uint32_t iram_loop_us(void)
+{
+    uint32_t n = 10000;
+    int64_t t0 = esp_timer_get_time();
+    __asm__ volatile("1: addi %0, %0, -1\n bnez %0, 1b" : "+r"(n));
+    return (uint32_t)(esp_timer_get_time() - t0);
+}
+
+static void core_probe_run(core_probe_t *p)
+{
+    p->flash_us = flash_loop_us();
+    p->iram_us = iram_loop_us();
+    __asm__ volatile("csrr %0, 0xBC7" : "=r"(p->cfg7));
+    __asm__ volatile("csrr %0, 0xBD7" : "=r"(p->addr7));
+    __asm__ volatile("csrr %0, 0xBCF" : "=r"(p->cfg15));
+    __asm__ volatile("csrr %0, 0xBDF" : "=r"(p->addr15));
+    p->core = xPortGetCoreID();
+}
+
+static void core_probe_task(void *arg)
+{
+    core_probe_t *p = arg;
+    core_probe_run(p);
+    xSemaphoreGive(p->done);
     vTaskDelete(NULL);
 }
 
-static int cmd_intr(int argc, char **argv)
+static core_probe_t s_probe_boot;   // core 0 at the start of app_main, before the PMA repair
+
+static void core_probe_print(const char *label, const core_probe_t *p)
+{
+    printf("%s, core %d: 10k-iteration loop in flash %lu us, in IRAM %lu us; PMA 7 cfg %08lx addr %08lx, 15 cfg %08lx addr %08lx\n",
+           label, p->core, (unsigned long)p->flash_us, (unsigned long)p->iram_us, (unsigned long)p->cfg7,
+           (unsigned long)p->addr7 << 2, (unsigned long)p->cfg15, (unsigned long)p->addr15 << 2);
+}
+
+static int cmd_core(int argc, char **argv)
 {
     (void)argc; (void)argv;
-    printf("1M-iteration loop: at boot (before I2C) %lu us, now on core %d %lu us\n", (unsigned long)s_spin_boot,
-           xPortGetCoreID(), (unsigned long)spin_us());
-    // 100k iterations with interrupts masked on this core: separates an interrupt load from a slow core.
-    static portMUX_TYPE mux = portMUX_INITIALIZER_UNLOCKED;
-    int64_t t0 = esp_timer_get_time(), t1, t2;
-    portENTER_CRITICAL(&mux);
-    for (uint32_t i = 0; i < 100000; i++) s_spin_sink += i;
-    t1 = esp_timer_get_time();
-    portEXIT_CRITICAL(&mux);
-    for (uint32_t i = 0; i < 100000; i++) s_spin_sink += i;
-    t2 = esp_timer_get_time();
-    printf("100k iterations on core %d: interrupts masked %lld us, unmasked %lld us\n", xPortGetCoreID(),
-           (long long)(t1 - t0), (long long)(t2 - t1));
+    core_probe_print("app_main start (before repair)", &s_probe_boot);
+    printf("core 0 PMA flash repair: %s\n",
+           s_pma_fix < 0 ? "not needed" : s_pma_fix ? "entry 15 busy, not applied" : "applied (entry 15)");
     for (int core = 0; core < 2; core++) {
-        spin_job_t j = {.done = xSemaphoreCreateBinary()};
-        xTaskCreatePinnedToCore(spin_task, "spin", 3072, &j, 5, NULL, core);
-        xSemaphoreTake(j.done, portMAX_DELAY);
-        vSemaphoreDelete(j.done);
-        printf("100k iterations, task on core %d: flash %lu us, IRAM %lu us, register-only %lu us = %lu cycles\n", j.core,
-               (unsigned long)j.flash_us, (unsigned long)j.iram_us, (unsigned long)j.reg_us, (unsigned long)j.reg_cycles);
+        core_probe_t p = {.done = xSemaphoreCreateBinary()};
+        xTaskCreatePinnedToCore(core_probe_task, "probe", 3072, &p, 5, NULL, core);
+        xSemaphoreTake(p.done, portMAX_DELAY);
+        vSemaphoreDelete(p.done);
+        core_probe_print("now", &p);
     }
-    printf("cache regs: ICACHE_CTRL %08lx DCACHE_CTRL %08lx BYPASS %08lx ATOMIC %08lx MISS_ACCESS %08lx FREEZE %08lx WRAP %08lx\n",
-           (unsigned long)REG_READ(CACHE_L1_ICACHE_CTRL_REG), (unsigned long)REG_READ(CACHE_L1_DCACHE_CTRL_REG),
-           (unsigned long)REG_READ(CACHE_L1_BYPASS_CACHE_CONF_REG), (unsigned long)REG_READ(CACHE_L1_CACHE_ATOMIC_CONF_REG),
-           (unsigned long)REG_READ(CACHE_L1_CACHE_MISS_ACCESS_CTRL_REG), (unsigned long)REG_READ(CACHE_L1_CACHE_FREEZE_CTRL_REG),
-           (unsigned long)REG_READ(CACHE_L1_CACHE_WRAP_AROUND_CTRL_REG));
-    // Raw interrupt sources asserted right now, and where each is routed (core 0 / core 1 CPU interrupt number).
-    for (int core = 0; core < 2; core++) {
-        uint32_t base = core ? DR_REG_INTERRUPT_CORE1_BASE : DR_REG_INTERRUPT_CORE0_BASE;
-        for (int w = 0; w < 6; w++) {
-            uint32_t v = REG_READ(base + 0x2a8 + 4 * w);
-            for (int b = 0; b < 32; b++) {
-                if (!(v & (1u << b))) continue;
-                int src = w * 32 + b;
-                uint32_t m0 = REG_READ(DR_REG_INTERRUPT_CORE0_BASE + 4 * src);
-                uint32_t m1 = REG_READ(DR_REG_INTERRUPT_CORE1_BASE + 4 * src);
-                printf("core %d status: source %d (%s) asserted; map core0 %lu core1 %lu\n", core, src,
-                       src < ETS_MAX_INTR_SOURCE ? esp_isr_names[src] : "?", (unsigned long)m0, (unsigned long)m1);
-            }
-        }
-    }
-    if (argc > 1) esp_intr_dump(stdout);
     return 0;
 }
 
@@ -366,9 +354,10 @@ static int cmd_rawreset(int argc, char **argv)
 
 void app_main(void)
 {
+    core_probe_run(&s_probe_boot);
+    core0_flash_pma_fix();
     // Panel pins first: XOE low before anything else can happen.
     plus_pins_init_safe();
-    s_spin_boot = spin_us();
     esp_ota_mark_app_valid_cancel_rollback();
     s_boot.reset_reason = (int)esp_reset_reason();
 
@@ -398,10 +387,10 @@ void app_main(void)
         {.command = "s1", .help = "S1: WAKEUP only: REVID, registers, thermistor, UPSEQ, then power-down", .func = cmd_s1},
         {.command = "wake_hold", .help = "WAKEUP high only and leave it (reset persistence test)", .func = cmd_wake_hold},
         {.command = "off", .help = "PWRUP, VCOM_CTRL, then WAKEUP low", .func = cmd_off},
-        {.command = "s2", .help = "s2 [hold_ms] [inject_step] [pg_deadline_us]: rails up/down, XOE low", .func = cmd_s2},
+        {.command = "s2", .help = "s2 [hold_ms] [inject_step] [pg_deadline_us] [guard_ms]: rails up/down, XOE low", .func = cmd_s2},
         {.command = "s3", .help = "s3 [hz] [phases] [route]: phase engine into the bus, rails off", .func = spike_s3_cmd},
         {.command = "reboot", .help = "esp_restart()", .func = cmd_reboot},
-        {.command = "intr", .help = "core speed check and interrupt allocation dump", .func = cmd_intr},
+        {.command = "core", .help = "per-core speed (flash vs IRAM code) and PMA entries 7/15", .func = cmd_core},
         {.command = "bench", .help = "LUT build + half phase on each core (no bus)", .func = spike_bench_cmd},
         {.command = "rawreset", .help = "software reset without shutdown handlers", .func = cmd_rawreset},
         {.command = "i2ct", .help = "time of one TCA register read", .func = cmd_i2ct},

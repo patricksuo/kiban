@@ -58,6 +58,7 @@ typedef struct {
     esp_err_t err;
     bool pg_fell;              // P07 read low while WAKEUP was still high
     bool rails_reg_off;        // PG register & 0xFA == 0 before WAKEUP went low
+    bool already_off;          // P00..P02 were already low: nothing else was done
     uint32_t pg_pin_fall_us;   // PWRUP low -> P07 low
     uint32_t pg_reg_off_us;    // PWRUP low -> PG register & 0xFA == 0
     uint8_t pg_reg_first;      // PG register right after P07 fell

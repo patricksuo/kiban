@@ -102,6 +102,7 @@ static bool generate(const plus_engine_cfg_t *c, unsigned k)
 {
     plus_engine_stats_t *st = e.st;
     int64_t t0 = esp_timer_get_time();
+    if (c->stall_phase == (int)k) vTaskDelay(pdMS_TO_TICKS((c->stall_us + 999) / 1000));
     phase_lut_build(e.lut, c->wf, k % c->wf->phases);
     int64_t t1 = esp_timer_get_time();
     e.job_phase = k;

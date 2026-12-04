@@ -1,9 +1,10 @@
 // S3: the phase engine into the bus with the TPS65185 asleep (design/004 §7). XOE and MODE stay low.
-//   s3 [hz] [phases] [route] [wf]
+//   s3 [hz] [phases] [route] [wf] [stall_phase]
 //     hz      phase rate, 1..85 (default 85; never faster)
 //     phases  default 1000
 //     route   1 = peripheral signals on the pads (default), 0 = engine runs with the pads held low
 //     wf      gc16 (default), gl16, du
+//     stall_phase  test hook: delay generation of this phase by 5 ms (expect exactly one late slot)
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -77,7 +78,7 @@ static bool rails_off(void)
 }
 
 // bench: LUT build and one half-phase generation on each core, no bus.
-typedef struct { int core; uint8_t *lut; uint8_t *out; const uint8_t *g, *t; uint32_t lut_us, gen_us; SemaphoreHandle_t done; } bench_t;
+typedef struct { int core; uint8_t *lut; uint8_t *out; const uint8_t *g, *t; uint32_t lut_us, gen_us, rd_us, wr_us, int_us; SemaphoreHandle_t done; } bench_t;
 static void bench_task(void *arg)
 {
     bench_t *b = arg;
@@ -89,6 +90,28 @@ static void bench_task(void *arg)
     int64_t t2 = esp_timer_get_time();
     b->lut_us = (uint32_t)(t1 - t0);
     b->gen_us = (uint32_t)(t2 - t1);
+    // PSRAM read only: the same input bytes, 32-bit loads.
+    size_t in = (size_t)(LINES / 2) * LINE_BYTES * 2;
+    const uint32_t *gw = (const uint32_t *)b->g, *tw = (const uint32_t *)b->t;
+    uint32_t sum = 0;
+    t0 = esp_timer_get_time();
+    for (size_t i = 0; i < in / 4; i++) sum += gw[i] + tw[i];
+    t1 = esp_timer_get_time();
+    memset(b->out, (int)(sum & 1), (size_t)(LINES / 2) * LINE_BYTES);
+    t2 = esp_timer_get_time();
+    b->rd_us = (uint32_t)(t1 - t0);
+    b->wr_us = (uint32_t)(t2 - t1);
+    // Generation from internal RAM inputs: 32 lines, scaled to 342.
+    uint8_t *ig = heap_caps_malloc(32 * LINE_BYTES * 2, MALLOC_CAP_INTERNAL), *it = heap_caps_malloc(32 * LINE_BYTES * 2, MALLOC_CAP_INTERNAL);
+    uint8_t *io = heap_caps_malloc(32 * LINE_BYTES, MALLOC_CAP_INTERNAL);
+    if (ig && it && io) {
+        memset(ig, 0x5a, 32 * LINE_BYTES * 2); memset(it, 0xa5, 32 * LINE_BYTES * 2);
+        t0 = esp_timer_get_time();
+        for (size_t y = 0; y < 32; y++)
+            phase_line(io + y * LINE_BYTES, LINE_BYTES, ig + y * LINE_BYTES * 2, it + y * LINE_BYTES * 2, b->lut, 0, LINE_BYTES);
+        b->int_us = (uint32_t)((esp_timer_get_time() - t0) * (LINES / 2) / 32);
+    }
+    heap_caps_free(ig); heap_caps_free(it); heap_caps_free(io);
     b->core = xPortGetCoreID();
     xSemaphoreGive(b->done);
     vTaskDelete(NULL);
@@ -107,11 +130,22 @@ int spike_bench_cmd(int argc, char **argv)
         xTaskCreatePinnedToCore(bench_task, "bench", 4096, &b, 5, NULL, core);
         xSemaphoreTake(b.done, portMAX_DELAY);
         vSemaphoreDelete(b.done);
-        printf("core %d: LUT build %lu us, %d lines %lu us\n", b.core, (unsigned long)b.lut_us, LINES / 2, (unsigned long)b.gen_us);
+        printf("core %d: LUT build %lu us, %d lines %lu us; PSRAM read of the input %lu us, write of the output %lu us; from internal RAM (scaled) %lu us\n", b.core, (unsigned long)b.lut_us, LINES / 2, (unsigned long)b.gen_us, (unsigned long)b.rd_us, (unsigned long)b.wr_us, (unsigned long)b.int_us);
     }
 out:
     heap_caps_free(lut); heap_caps_free(g); heap_caps_free(t); heap_caps_free(out);
     return 0;
+}
+
+// The engine's calling task: pinned to core 0, above the console, below the worker.
+typedef struct { const plus_engine_cfg_t *cfg; plus_engine_stats_t *st; esp_err_t err; int core; SemaphoreHandle_t done; } run_job_t;
+static void engine_task(void *arg)
+{
+    run_job_t *j = arg;
+    j->core = xPortGetCoreID();
+    j->err = plus_engine_run(j->cfg, j->st);
+    xSemaphoreGive(j->done);
+    vTaskDelete(NULL);
 }
 
 int spike_s3_cmd(int argc, char **argv)
@@ -145,7 +179,9 @@ int spike_s3_cmd(int argc, char **argv)
                        heap_caps_aligned_calloc(64, 1, frame, MALLOC_CAP_SPIRAM | MALLOC_CAP_DMA)};
     size_t max_slots = phases * 2 + 64;
     int64_t *ts = heap_caps_calloc(max_slots, sizeof *ts, MALLOC_CAP_SPIRAM);
-    cnt_t cx = {0}, cc = {0}, cs = {0};
+    // Edge counters are created once per boot and kept (re-creating PCNT units after a delete failed to
+    // install the interrupt on the second run).
+    static cnt_t cx, cc, cs;
     int rc = 1;
     bool bus_up = false;
     if (!glass || !target || !buf[0] || !buf[1] || !ts) { printf("PSRAM alloc failed\n"); goto out; }
@@ -173,10 +209,11 @@ int spike_s3_cmd(int argc, char **argv)
            (unsigned long)bi->ckv_period_ticks, (unsigned long)bi->ckv_high_ticks, (unsigned)bi->dma_nodes_per_chain,
            (unsigned)bi->ext_align, (unsigned)bi->int_align);
     if (route) {
-        if (cnt_new(&cx, PLUS_PIN_XLE) || cnt_new(&cc, PLUS_PIN_CKV) || cnt_new(&cs, PLUS_PIN_SPV))
+        if (!cx.u && (cnt_new(&cx, PLUS_PIN_XLE) || cnt_new(&cc, PLUS_PIN_CKV) || cnt_new(&cs, PLUS_PIN_SPV)))
             printf("PCNT setup failed\n");
     }
 
+    int xb = cnt_get(&cx), cb = cnt_get(&cc), sb = cnt_get(&cs);
     // Single no-drive scans first: frame time start -> VSYNC_END (about 11.6 ms expected at 20 MHz).
     for (int i = 0; i < 3; i++) {
         plus_bus_reset_stats();
@@ -191,16 +228,21 @@ int spike_s3_cmd(int argc, char **argv)
         if (plus_bus_busy()) { printf("frame did not end; stopping\n"); goto out; }
     }
     int x0 = cnt_get(&cx), c0 = cnt_get(&cc), s0 = cnt_get(&cs);
-    if (route) printf("pad edges over 3 scans: XLE %d, CKV %d, SPV %d\n", x0, c0, s0);
+    if (route) printf("pad edges over 3 scans: XLE %d, CKV %d, SPV %d\n", x0 - xb, c0 - cb, s0 - sb);
 
     plus_bus_reset_stats();
     plus_engine_cfg_t ec = {.wf = wf, .phases = phases, .period_us = period, .glass = glass, .target = target,
                             .phase_buf = {buf[0], buf[1]}, .lines = LINES, .line_bytes = LINE_BYTES,
-                            .worker_core = 1, .slot_ts = ts, .max_slots = max_slots};
+                            .worker_core = 1, .slot_ts = ts, .max_slots = max_slots,
+                            .stall_phase = argc > 5 ? atoi(argv[5]) : -1, .stall_us = 5000};
     plus_engine_stats_t st;
-    printf("engine: %s, %u phases at %d Hz (T = %lu us), route %d, coordinator on core %d\n", wf->name, phases, hz,
-           (unsigned long)period, route, xPortGetCoreID());
-    err = plus_engine_run(&ec, &st);
+    printf("engine: %s, %u phases at %d Hz (T = %lu us), route %d\n", wf->name, phases, hz,
+           (unsigned long)period, route);
+    run_job_t job = {.cfg = &ec, .st = &st, .done = xSemaphoreCreateBinary()};
+    xTaskCreatePinnedToCore(engine_task, "plus_coord", 6144, &job, configMAX_PRIORITIES - 3, NULL, 0);
+    xSemaphoreTake(job.done, portMAX_DELAY);
+    vSemaphoreDelete(job.done);
+    err = job.err;
     plus_bus_stats_t bs;
     plus_bus_get_stats(&bs);
     size_t int_min = heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL);
@@ -233,7 +275,7 @@ int spike_s3_cmd(int argc, char **argv)
     unsigned g = st.gen_count ? st.gen_count : 1;
     printf("generator over %u phases (split at line %u): LUT build mean %lu max %lu us\n", st.gen_count,
            (unsigned)st.split_line, (unsigned long)(st.lut_us_sum / g), (unsigned long)st.lut_us_max);
-    printf("  core %d (lines 0..%u): gen mean %lu max %lu us, msync mean %lu max %lu us\n", xPortGetCoreID(),
+    printf("  core %d (lines 0..%u): gen mean %lu max %lu us, msync mean %lu max %lu us\n", job.core,
            (unsigned)st.split_line - 1, (unsigned long)(st.gen_us_sum[0] / g), (unsigned long)st.gen_us_max[0],
            (unsigned long)(st.sync_us_sum[0] / g), (unsigned long)st.sync_us_max[0]);
     printf("  core 1 (lines %u..%d): gen mean %lu max %lu us, msync mean %lu max %lu us\n", (unsigned)st.split_line,
@@ -246,7 +288,7 @@ int spike_s3_cmd(int argc, char **argv)
     rc = err == ESP_OK ? 0 : 1;
 
 out:
-    cnt_del(&cx); cnt_del(&cc); cnt_del(&cs);
+    (void)cnt_del;
     if (bus_up) plus_bus_deinit();
     gpio_set_level(PLUS_PIN_XOE, 0);
     gpio_set_level(PLUS_PIN_MODE, 0);

@@ -26,6 +26,8 @@ typedef struct {
     int worker_core;              // the calling task should run on the other core
     int64_t *slot_ts;             // optional: SPV time of each slot (size max_slots), for the caller's statistics
     size_t max_slots;
+    int stall_phase;              // test hook: generation of this phase is delayed by stall_us (-1 = off)
+    uint32_t stall_us;
 } plus_engine_cfg_t;
 
 typedef struct {

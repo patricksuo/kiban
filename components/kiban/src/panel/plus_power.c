@@ -7,6 +7,7 @@
 #include "driver/gpio.h"
 #include "esp_private/gpio.h"
 #include "esp_rom_gpio.h"
+#include "esp_log.h"
 #include "esp_rom_sys.h"
 #include "esp_system.h"
 #include "esp_timer.h"
@@ -164,7 +165,7 @@ static void guard_cb(void *arg)
     gpio_set_level(PLUS_PIN_XOE, 0);   // immediate, no I2C
     plus_pwr_down_report_t r;
     plus_pwr_down(&r);
-    esp_rom_printf("plus_power: rail guard fired, power-down err=0x%x pg_fell=%d out0=0x%02x\n", r.err, r.pg_fell, r.out0);
+    ESP_LOGW("plus_power", "rail guard fired: power-down %s, pg_fell %d, out0 0x%02x", esp_err_to_name(r.err), r.pg_fell, r.out0);
 }
 
 esp_err_t plus_pwr_init(i2c_master_bus_handle_t bus)
@@ -225,6 +226,16 @@ esp_err_t plus_pwr_down(plus_pwr_down_report_t *r)
     pin_gpio(PLUS_PIN_SPV, 0);
     esp_rom_delay_us(12);
     pin_gpio(PLUS_PIN_XSTL, 0);
+
+    // Already off (all three control lines low, e.g. after the rail guard): the TPS sleeps, P07 floats high
+    // and cannot be read as power good; nothing to wait for.
+    uint8_t cur = 0xFF;
+    if (tca_rd(TCA_OUT0, &cur, 1) == ESP_OK && !(cur & PLUS_TCA_CTRL_MASK)) {
+        r->already_off = true;
+        r->out0 = cur;
+        if (locked) xSemaphoreGive(s_lock);
+        return ESP_OK;
+    }
 
     esp_err_t err = plus_tca_ctrl(PLUS_TCA_PWRUP | PLUS_TCA_VCOM_CTRL, 0);
     if (err != ESP_OK) r->err = err;
