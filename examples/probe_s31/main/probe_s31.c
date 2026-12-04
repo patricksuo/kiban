@@ -1,5 +1,5 @@
 // kiban probe for the Metalio E-Ink 4 Plus (ESP32-S31): first look at the board from a serial console.
-// Read-only on every chip: no TCA9555 output/direction writes, no charger writes, no panel power (TPS65185),
+// Read-only on every chip except the motor bit (TCA9555 P03, guide command): no other TCA9555 writes, no charger writes, no panel power (TPS65185),
 // no shared-rail or shared-reset changes, no power-off pulses, no NVS. The only bus writes are I2C register
 // pointers for reads. Pins and addresses: vendor config.h (github.com/CloudZao/Metalio-E-INK4-Plus, MIT).
 #include <stdio.h>
@@ -214,6 +214,63 @@ static int cmd_touch(int argc, char **argv)
     return 0;
 }
 
+// Motor on TCA9555 P03 (high = on). The only expander write in the probe: P03 is already an output with the
+// stock settings, and only its output-latch bit changes.
+static void buzz(int ms)
+{
+    uint8_t b[2];
+    if (rd(ADDR_IOEXP, 2, b, 2) != ESP_OK) return;
+    i2c_device_config_t dc = {.dev_addr_length = I2C_ADDR_BIT_LEN_7, .device_address = ADDR_IOEXP, .scl_speed_hz = 100000};
+    i2c_master_dev_handle_t dev;
+    if (i2c_master_bus_add_device(s_bus, &dc, &dev) != ESP_OK) return;
+    uint8_t on[2] = {2, (uint8_t)(b[0] | 0x08)}, off[2] = {2, (uint8_t)(b[0] & ~0x08)};
+    i2c_master_transmit(dev, on, 2, 50);
+    vTaskDelay(pdMS_TO_TICKS(ms));
+    i2c_master_transmit(dev, off, 2, 50);
+    i2c_master_bus_rm_device(dev);
+}
+
+static bool boot_pressed(void) { return gpio_get_level(PIN_BOOT_KEY) == 0; }
+
+// First point of the next touch; waits without a time limit, returns after release.
+static void wait_touch(int *x, int *y)
+{
+    uint8_t p[5];
+    for (;;) {
+        if (rd(ADDR_TOUCH, 0x02, p, 5) == ESP_OK && (p[0] & 0x0f)) break;
+        vTaskDelay(pdMS_TO_TICKS(20));
+    }
+    *x = (p[1] & 0x0f) << 8 | p[2];
+    *y = (p[3] & 0x0f) << 8 | p[4];
+    for (;;) {
+        if (rd(ADDR_TOUCH, 0x02, p, 5) == ESP_OK && !(p[0] & 0x0f)) break;
+        vTaskDelay(pdMS_TO_TICKS(20));
+    }
+}
+
+// guide: steps in order, each waits for the user with no time limit; one short buzz = recorded.
+static int cmd_guide(int argc, char **argv)
+{
+    (void)argc; (void)argv;
+    static const char *touch_steps[] = {"screen top-left corner", "screen bottom-right corner", "bezel key left",
+                                        "bezel key middle", "bezel key right"};
+    printf("step 1: top key\n");
+    while (!boot_pressed()) vTaskDelay(pdMS_TO_TICKS(10));
+    int64_t t = esp_timer_get_time();
+    while (boot_pressed()) vTaskDelay(pdMS_TO_TICKS(10));
+    printf("  top key: GPIO61 low while pressed (%lld ms)\n", (long long)((esp_timer_get_time() - t) / 1000));
+    buzz(60);
+    for (int i = 0; i < 5; i++) {
+        printf("step %d: %s\n", i + 2, touch_steps[i]);
+        int x, y;
+        wait_touch(&x, &y);
+        printf("  %s: x=%d y=%d\n", touch_steps[i], x, y);
+        buzz(60);
+    }
+    printf("guide done\n");
+    return 0;
+}
+
 static int cmd_reboot(int argc, char **argv)
 {
     (void)argc; (void)argv;
@@ -226,10 +283,12 @@ void app_main(void)
     // If the stock bootloader has rollback enabled and this image is pending, confirm it.
     esp_ota_mark_app_valid_cancel_rollback();
 
-    // Inputs only, no pulls: the board provides them (BOOT polarity is to be measured).
-    gpio_config_t in = {.pin_bit_mask = 1ULL << PIN_BOOT_KEY | 1ULL << PIN_IOEXP_INT | 1ULL << PIN_TOUCH_INT,
-                        .mode = GPIO_MODE_INPUT};
+    // Inputs only. BOOT (a strapping pin, pressed = low) has no board pull-up: without the internal one it
+    // read 0 whether pressed or not (measured).
+    gpio_config_t in = {.pin_bit_mask = 1ULL << PIN_IOEXP_INT | 1ULL << PIN_TOUCH_INT, .mode = GPIO_MODE_INPUT};
     gpio_config(&in);
+    gpio_config_t boot = {.pin_bit_mask = 1ULL << PIN_BOOT_KEY, .mode = GPIO_MODE_INPUT, .pull_up_en = GPIO_PULLUP_ENABLE};
+    gpio_config(&boot);
 
     i2c_master_bus_config_t bc = {.i2c_port = 0, .sda_io_num = PIN_SDA, .scl_io_num = PIN_SCL,
                                   .clk_source = I2C_CLK_SRC_DEFAULT, .glitch_ignore_cnt = 7};
@@ -251,6 +310,7 @@ void app_main(void)
         {.command = "gauge", .help = "BQ27220 standard commands", .func = cmd_gauge},
         {.command = "keys", .help = "keys [s]: print key / interrupt line changes", .func = cmd_keys},
         {.command = "touch", .help = "touch [s]: FT6336U id and points", .func = cmd_touch},
+        {.command = "guide", .help = "top key, then five touches, in order, no time limit; buzz = recorded", .func = cmd_guide},
         {.command = "reboot", .help = "software reset", .func = cmd_reboot},
     };
     for (size_t i = 0; i < sizeof cmds / sizeof cmds[0]; i++) ESP_ERROR_CHECK(esp_console_cmd_register(&cmds[i]));

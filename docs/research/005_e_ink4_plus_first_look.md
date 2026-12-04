@@ -51,3 +51,28 @@ buffers must be budgeted against it.
 1. Confirm the recovery path (ROM download mode by keys) before writing anything.
 2. Port `examples/probe` to `esp32s31` (ESP-IDF 6.1.1): I²C scan, TCA9555, charger, gauge, RTC, touch.
 3. Parallel panel spike (own driver; EPDiy only as a reference).
+
+## Probe on the device [measured, `examples/probe_s31`, 2026-12-04]
+
+The probe runs from ota_1 under the stock bootloader (stock app in ota_0 untouched; back with
+`otatool.py switch_ota_partition --slot 0`). The boot-time PSRAM test of 16 MB outran the stock bootloader's 9 s
+watchdog (reset every 8.75 s, saved PC in `s_test_psram`), so `CONFIG_SPIRAM_MEMTEST=n`.
+
+- Memory under the probe: internal free 443 KB (largest 368 KB), DMA-capable 411 KB, PSRAM 16 MB at 200 MHz.
+  The 87 KB seen under the stock firmware is its own use, not the chip's limit.
+- I²C (SDA 0 / SCL 1): 0x19 SC7A20H (WHO_AM_I 0x11), 0x20 TCA9555, 0x38 FT6336U, 0x51 PCF8563, 0x55 BQ27220,
+  0x6B CX25601N. TPS65185 (0x68) silent while WAKEUP is low, as expected.
+- TCA9555 as the stock firmware leaves it: output 0x1420 (P05 camera/screen rail on, P12 touch/4G reset high,
+  P14 4G/BT/amp rail on), config 0xe3c0 (inputs P06, P07, P10, P11, P15, P16, P17), polarity 0.
+- Charger as the stock firmware sets it: VREG **4400 mV**, ICHG **960 mA** (regs 0x02–0x05 = 00 03 c0 0d).
+  The vendor's discharge curve is for a "424860-2000" cell with full at 4300 mV, i.e. a 4.4 V cell is likely.
+- Gauge: design capacity reads 3000 mAh (default, unconfigured; the cell is 2000 mAh) as on the E-Ink 4, so its
+  % is not usable. 4166 mV, +872 mA, 32 °C during the probe.
+- RTC: VL (clock integrity) bit set, never set.
+- Keys: volume + = P10, volume − = P11, power = P17, all low while pressed. The top key is GPIO61 (strapping pin),
+  low while pressed, **no board pull-up**: it needs the internal pull-up, otherwise it reads 0 always.
+- Touch FT6336U: chip id 0x64, firmware 0x04. Coordinates are portrait, x 0–683, y 0–1215 (a corner tap gave
+  621, 1215). The three bezel keys report fixed points at y = 1600: left x = 100, middle x = 200, right x = 300.
+- Motor on P03 (high = on) works.
+- Download mode by keys not confirmed: the stock "power off" is a standby, not a power cut, so the strapping
+  pin is not sampled.
