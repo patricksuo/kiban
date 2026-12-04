@@ -21,5 +21,6 @@
 #define PLUS_TCA_VCOM_CTRL  (1u << 0)   // P00
 #define PLUS_TCA_PWRUP      (1u << 1)   // P01
 #define PLUS_TCA_WAKEUP     (1u << 2)   // P02
+#define PLUS_TCA_MOTOR      (1u << 3)   // P03, vibration motor (high = on)
 #define PLUS_TCA_PWR_GOOD   (1u << 7)   // P07, input (open drain, pulled up: reads 1 while the TPS sleeps [measured])
 #define PLUS_TCA_CTRL_MASK  (PLUS_TCA_VCOM_CTRL | PLUS_TCA_PWRUP | PLUS_TCA_WAKEUP)

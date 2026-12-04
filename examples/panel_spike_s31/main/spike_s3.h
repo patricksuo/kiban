@@ -4,4 +4,5 @@
 int spike_s3_cmd(int argc, char **argv);
 int spike_bench_cmd(int argc, char **argv);
 int spike_s3data_cmd(int argc, char **argv);
+int spike_s4_cmd(int argc, char **argv);   // spike_s4.c
 i2c_master_bus_handle_t spike_bus(void);   // the I2C bus of panel_spike.c

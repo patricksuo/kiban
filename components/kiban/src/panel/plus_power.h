@@ -2,7 +2,8 @@
 // ESP-IDF only. Register semantics: TI TPS65185 datasheet SLVSAQ8G (Feb 2011, rev. Sep 2017), cited as DS.
 //
 // Write rules kept by this module:
-//   - TCA9555: only output port 0 bits P00 VCOM_CTRL, P01 PWRUP, P02 WAKEUP change (read-modify-write of
+//   - TCA9555: only output port 0 bits P00 VCOM_CTRL, P01 PWRUP, P02 WAKEUP change (and P03, the motor, through
+//     plus_tca_motor for test prompts) (read-modify-write of
 //     register 0x02, one data byte, so port 1 is never written). No configuration register writes.
 //   - TPS65185: writes are whitelisted (plus_tps_wr). VCOM2 (0x04) bits 7..1 are never set: bit 6 PROG commits
 //     VCOM to nonvolatile memory, bit 7 ACQ starts a kick-back measurement, bit 5 HiZ floats VCOM (DS §8.6.5,
@@ -29,6 +30,10 @@ esp_err_t plus_tca_snapshot(plus_tca_snap_t *s);
 esp_err_t plus_tca_ctrl(uint8_t mask, uint8_t value);
 // PWR_GOOD as seen on TCA P07. Meaningful only while WAKEUP is high (in SLEEP the pin floats high [measured]).
 esp_err_t plus_tca_pg(bool *pg);
+// Vibration motor on TCA P03 (high = on): the only other output bit this module writes (test prompts).
+esp_err_t plus_tca_motor(bool on);
+// TCA input port 1 (P10 volume +, P11 volume -, both low while pressed).
+esp_err_t plus_tca_in1(uint8_t *v);
 
 esp_err_t plus_tps_rd(uint8_t reg, uint8_t *v);
 // Whitelisted writes only: ENABLE 0x01 = 0x3F, VCOM1 0x03, VCOM2 0x04 with bits 7..1 clear, UPSEQ0/1 0x09/0x0A,

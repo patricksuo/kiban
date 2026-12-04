@@ -101,6 +101,23 @@ esp_err_t plus_tca_pg(bool *pg)
     return err;
 }
 
+esp_err_t plus_tca_motor(bool on)
+{
+    // Same read-modify-write of output port 0 as plus_tca_ctrl, restricted to P03.
+    uint8_t cur;
+    esp_err_t err = tca_rd(TCA_OUT0, &cur, 1);
+    if (err != ESP_OK) return err;
+    uint8_t v = (uint8_t)(on ? (cur | PLUS_TCA_MOTOR) : (cur & ~PLUS_TCA_MOTOR));
+    err = tca_wr1(TCA_OUT0, v);
+    if (err == ESP_OK) { s_out0_shadow = v; s_out0_valid = true; }
+    return err;
+}
+
+esp_err_t plus_tca_in1(uint8_t *v)
+{
+    return tca_rd(TCA_IN0 + 1, v, 1);
+}
+
 esp_err_t plus_tps_rd(uint8_t reg, uint8_t *v)
 {
     return i2c_master_transmit_receive(s_tps, &reg, 1, v, 1, XFER_MS);

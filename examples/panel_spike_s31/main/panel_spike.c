@@ -397,6 +397,7 @@ void app_main(void)
         {.command = "reboot", .help = "esp_restart()", .func = cmd_reboot},
         {.command = "core", .help = "per-core speed (flash vs IRAM code) and PMA entries 7/15", .func = cmd_core},
         {.command = "s3data", .help = "known patterns through both phase buffers, D0 edges counted (rails off)", .func = spike_s3data_cmd},
+        {.command = "s4", .help = "s4 | s4 dry | s4 dry auto [abort_at] [pgfail_phase]: first light (s4 drives the glass)", .func = spike_s4_cmd},
         {.command = "bench", .help = "LUT build + half phase on each core (no bus)", .func = spike_bench_cmd},
         {.command = "rawreset", .help = "software reset without shutdown handlers", .func = cmd_rawreset},
         {.command = "i2ct", .help = "time of one TCA register read", .func = cmd_i2ct},

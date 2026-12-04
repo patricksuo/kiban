@@ -28,6 +28,11 @@ typedef struct {
     size_t max_slots;
     int stall_phase;              // test hook: generation of this phase is delayed by stall_us (-1 = off)
     uint32_t stall_us;
+    // Optional: called by the calling task once per slot notification, after the phase it had to generate is
+    // ready (so it never delays generation). false = abort: the timer stops, the frame in flight ends, the run
+    // returns ESP_ERR_INVALID_STATE. The callback itself should drop XOE when it sees a failure.
+    bool (*check)(void *arg);
+    void *check_arg;
 } plus_engine_cfg_t;
 
 typedef struct {
@@ -37,6 +42,8 @@ typedef struct {
     uint32_t sync_us_max[2], sync_us_sum[2];    // esp_cache_msync per part
     uint32_t ready_us_max, ready_us_sum;        // trigger -> phase ready (critical path)
     unsigned gen_count;
+    unsigned checks, check_us_max;              // calls of cfg.check and its longest call
+    bool aborted;                               // cfg.check returned false
     unsigned msync_errors;                      // esp_cache_msync failures (the run stops at the first)
     size_t split_line;
     size_t internal_bytes;                      // LUT + worker stack + engine state

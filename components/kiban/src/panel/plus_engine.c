@@ -185,6 +185,14 @@ esp_err_t plus_engine_run(const plus_engine_cfg_t *cfg_in, plus_engine_stats_t *
         if (want < cfg.phases && e.ready_phase < (int)want) {
             if (!generate(&cfg, want)) { err = ESP_ERR_TIMEOUT; break; }
         }
+        if (cfg.check) {
+            int64_t c0 = esp_timer_get_time();
+            bool ok = cfg.check(cfg.check_arg);
+            uint32_t cu = (uint32_t)(esp_timer_get_time() - c0);
+            st->checks++;
+            if (cu > st->check_us_max) st->check_us_max = cu;
+            if (!ok) { st->aborted = true; err = ESP_ERR_INVALID_STATE; break; }
+        }
     }
     gptimer_stop(tim);
     gptimer_disable(tim);

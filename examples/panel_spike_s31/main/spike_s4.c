@@ -1,0 +1,303 @@
+// S4 first light (design/004 §7): init recovery (balanced black/white push frames, then GC16 white -> white),
+// then CLEAN (GC16) to black, then GC16 back to white. Each refresh: vendor power-up (§4.2 steps 1-8), step 9
+// (XSTL high, then XOE high; MODE high at scan start), the phase engine at 85 Hz with a PWR_GOOD check per slot,
+// power-down with read-back (§4.3). Rails are off at every wait point.
+//
+//   s4                  real run: XOE goes high, the glass is driven. Waits for volume + before each step.
+//   s4 dry              identical sequence and timing, XOE held low; waits for the keys too.
+//   s4 dry auto [abort_at] [pgfail_phase]
+//                       no key presses: each wait passes after 0.5 s; abort_at = step (1..3) at which volume -
+//                       is simulated; pgfail_phase = phase at which the PWR_GOOD check is made to fail (abort path).
+// At any wait, volume - ends the stage (rails are already off).
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "driver/gpio.h"
+#include "driver/i2c_master.h"
+#include "esp_heap_caps.h"
+#include "esp_rom_gpio.h"
+#include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
+#include "freertos/task.h"
+#include "hal/lcd_periph.h"
+
+#include "plus_bus.h"
+#include "plus_engine.h"
+#include "plus_pins.h"
+#include "plus_power.h"
+#include "plus_waveforms.h"
+#include "spike_s3.h"
+
+#define LINES 684
+#define LINE_BYTES 304
+#define PERIOD_US 11765u          // 85 Hz
+#define VCOM_MV 1200              // vendor default EPD_VCOM_MV ([source] VB/config.h:20), as in S2
+#define WHITE 0xFF                // two pixels at waveform level 15
+#define BLACK 0x00                // level 0
+
+// Recovery push frames: PUSH_CYCLES x (PUSH_N black, PUSH_N white); every pixel gets the same code, so the
+// net drive is 0 by construction (design/004 §4.4). The vendor's clear is 3 x (10 black, 10 white, 3 none)
+// ([source] VD/render.c:320-337) with shorter frames; the counts here are first-light values, tuned in S8.
+#define PUSH_CYCLES 2
+#define PUSH_N 15
+#define PUSH_PHASES (PUSH_CYCLES * 2 * PUSH_N)
+static uint8_t s_push_codes[PUSH_PHASES * 64];
+static plus_wf_t s_push_wf = {.name = "PUSH", .phases = PUSH_PHASES, .codes = s_push_codes, .crc32 = 0};
+
+typedef struct {
+    bool dry, autorun;
+    int abort_at;          // auto: simulated volume - at this wait (0 = none)
+    int pgfail_phase;      // check fails once this many checks have passed in a refresh (-1 = never)
+    uint8_t *glass, *target, *buf[2];
+    int64_t *ts;
+    size_t max_slots;
+    // per refresh
+    unsigned checks;
+    bool check_failed;
+    esp_err_t check_err;
+} s4_t;
+
+static bool rails_off(void)
+{
+    plus_tca_snap_t t;
+    if (plus_tca_snapshot(&t) != ESP_OK) return false;
+    if (t.out0 & PLUS_TCA_CTRL_MASK) return false;
+    return i2c_master_probe(spike_bus(), PLUS_I2C_TPS, 20) != ESP_OK;
+}
+
+static void buzz(int ms)
+{
+    plus_tca_motor(true);
+    vTaskDelay(pdMS_TO_TICKS(ms));
+    plus_tca_motor(false);
+}
+
+// Volume + (P10) = 1, volume - (P11) = -1. No timeout. A key counts after 3 equal reads 10 ms apart, and the
+// function returns only after it is released (same debounce).
+static int wait_key(s4_t *c, int step, const char *what)
+{
+    printf("\n=== step %d/3: %s\n=== rails are off. volume + = start this step, volume - = stop the stage\n", step, what);
+    if (c->autorun) {
+        vTaskDelay(pdMS_TO_TICKS(500));
+        int k = (c->abort_at == step) ? -1 : 1;
+        printf("(auto) %s\n", k > 0 ? "volume +" : "volume -");
+        return k;
+    }
+    buzz(50);
+    int stable = 0, last = 0;
+    bool reported = false;
+    for (;;) {
+        uint8_t in1 = 0xFF;
+        if (plus_tca_in1(&in1) != ESP_OK) {
+            if (!reported) printf("(TCA read failed, retrying)\n");
+            reported = true;
+            vTaskDelay(pdMS_TO_TICKS(10));
+            continue;
+        }
+        int k = !(in1 & 1) ? 1 : !(in1 & 2) ? -1 : 0;
+        stable = (k == last) ? stable + 1 : 1;
+        last = k;
+        if (k && stable >= 3) break;
+        vTaskDelay(pdMS_TO_TICKS(10));
+    }
+    int key = last;
+    for (stable = 0; stable < 3;) {
+        uint8_t in1 = 0;
+        if (plus_tca_in1(&in1) == ESP_OK && (in1 & 3) == 3) stable++;
+        else stable = 0;
+        vTaskDelay(pdMS_TO_TICKS(10));
+    }
+    printf("%s\n", key > 0 ? "volume +" : "volume -");
+    return key;
+}
+
+// Once per slot, after the phase is ready: PWR_GOOD still high? On any doubt, XOE low at once.
+static bool pg_check(void *arg)
+{
+    s4_t *c = arg;
+    bool pg = false;
+    esp_err_t err = plus_tca_pg(&pg);
+    bool inject = c->pgfail_phase >= 0 && (int)c->checks == c->pgfail_phase;
+    c->checks++;
+    if (err != ESP_OK || !pg || inject) {
+        gpio_set_level(PLUS_PIN_XOE, 0);
+        c->check_failed = true;
+        c->check_err = err != ESP_OK ? err : inject ? ESP_ERR_INVALID_RESPONSE : ESP_ERR_INVALID_STATE;
+        return false;
+    }
+    return true;
+}
+
+typedef struct { const plus_engine_cfg_t *cfg; plus_engine_stats_t *st; esp_err_t err; SemaphoreHandle_t done; } job_t;
+static void engine_task(void *arg)
+{
+    job_t *j = arg;
+    j->err = plus_engine_run(j->cfg, j->st);
+    xSemaphoreGive(j->done);
+    vTaskDelete(NULL);
+}
+
+static void print_down(const plus_pwr_down_report_t *d)
+{
+    if (d->already_off) { printf("  power-down: already off (TCA out0 0x%02x)\n", d->out0); return; }
+    printf("  power-down: %s, PWR_GOOD fell %d after %lu us, rails register 0 %d after %lu us, INT1 0x%02x INT2 0x%02x,"
+           " TCA out0 0x%02x (P00-P02 %s)\n",
+           esp_err_to_name(d->err), d->pg_fell, (unsigned long)d->pg_pin_fall_us, d->rails_reg_off,
+           (unsigned long)d->pg_reg_off_us, d->int1, d->int2, d->out0, (d->out0 & PLUS_TCA_CTRL_MASK) ? "NOT LOW" : "low");
+}
+
+// One refresh: glass and target filled with one byte each (both pixels of a byte the same level).
+static esp_err_t refresh(s4_t *c, const char *name, const plus_wf_t *wf, uint8_t from, uint8_t to)
+{
+    size_t img = (size_t)LINES * LINE_BYTES * 2;
+    memset(c->glass, from, img);
+    memset(c->target, to, img);
+    printf("-- refresh %s: %s, %u phases + 1 no-drive, XOE %s\n", name, wf->name, wf->phases,
+           c->dry ? "held LOW (dry)" : "HIGH");
+    if (!rails_off()) { printf("  refused: rails not verified off before power-up\n"); return ESP_ERR_INVALID_STATE; }
+
+    plus_pwr_up_cfg_t pc = {.vcom_mv = VCOM_MV, .pg_deadline_us = 200000, .pgreg_deadline_us = 200000,
+                            .guard_ms = (uint32_t)((wf->phases + 1) * (uint64_t)PERIOD_US / 1000) + 1000};
+    plus_pwr_up_report_t up;
+    int64_t t0 = esp_timer_get_time();
+    esp_err_t err = plus_pwr_up(&pc, &up);
+    printf("  power-up: %s (step %d), REVID 0x%02x, PWRUP->P07 %lu us, ->PG 0xFA %lu us, guard %lu ms\n",
+           esp_err_to_name(err), up.failed_step, up.revid, (unsigned long)up.pg_pin_us, (unsigned long)up.pg_reg_us,
+           (unsigned long)pc.guard_ms);
+    if (err != ESP_OK) {
+        if (up.down_ran) print_down(&up.down);
+        return err;
+    }
+
+    // Step 9: XSTL high (the LCD DE output, idle high), then XOE high; MODE high at scan start.
+    gpio_set_level(PLUS_PIN_XSTL, 1);
+    esp_rom_gpio_connect_out_signal(PLUS_PIN_XSTL, soc_lcd_rgb_signals[0].de_sig, false, false);
+    if (!c->dry) gpio_set_level(PLUS_PIN_XOE, 1);
+    gpio_set_level(PLUS_PIN_MODE, 1);
+
+    c->checks = 0;
+    c->check_failed = false;
+    c->check_err = ESP_OK;
+    plus_bus_reset_stats();
+    memset(c->ts, 0, c->max_slots * sizeof *c->ts);
+    plus_engine_cfg_t ec = {.wf = wf, .phases = wf->phases, .period_us = PERIOD_US, .glass = c->glass,
+                            .target = c->target, .phase_buf = {c->buf[0], c->buf[1]}, .lines = LINES,
+                            .line_bytes = LINE_BYTES, .worker_core = 1, .slot_ts = c->ts, .max_slots = c->max_slots,
+                            .stall_phase = -1, .check = pg_check, .check_arg = c};
+    plus_engine_stats_t st;
+    job_t job = {.cfg = &ec, .st = &st, .done = xSemaphoreCreateBinary()};
+    int64_t t1 = esp_timer_get_time();
+    xTaskCreatePinnedToCore(engine_task, "plus_coord", 6144, &job, configMAX_PRIORITIES - 3, NULL, 0);
+    xSemaphoreTake(job.done, portMAX_DELAY);
+    vSemaphoreDelete(job.done);
+    int64_t t2 = esp_timer_get_time();
+
+    plus_pwr_down_report_t down;
+    plus_pwr_down(&down);   // XOE, MODE, SPV low first, then XSTL, then the rails
+    int64_t t3 = esp_timer_get_time();
+
+    plus_bus_stats_t bs;
+    plus_bus_get_stats(&bs);
+    unsigned n = st.slots < c->max_slots ? st.slots : (unsigned)c->max_slots;
+    double sum = 0, dmin = 1e9, dmax = 0;
+    unsigned nd = 0;
+    for (unsigned i = 1; i < n; i++) {
+        if (!c->ts[i] || !c->ts[i - 1]) continue;
+        double d = (double)(c->ts[i] - c->ts[i - 1]);
+        sum += d; nd++;
+        if (d < dmin) dmin = d;
+        if (d > dmax) dmax = d;
+    }
+    printf("  engine: %s%s; slots %u, phases %u/%u, late %u, refused %u, final no-drive %u; frames %lu, underruns %lu,"
+           " msync errors %u\n", esp_err_to_name(job.err), st.aborted ? " (ABORTED by PWR_GOOD check)" : "", st.slots,
+           st.phases_scanned, wf->phases, st.late, st.refused, st.final_zero, (unsigned long)bs.frames,
+           (unsigned long)bs.underruns, st.msync_errors);
+    printf("  SPV period over %u intervals: mean %.2f us, min %.0f, max %.0f; slot->ready max %lu us; PWR_GOOD checks %u"
+           " (max %lu us)%s\n", nd, nd ? sum / nd : 0, nd ? dmin : 0, dmax, (unsigned long)st.ready_us_max, st.checks,
+           (unsigned long)st.check_us_max, c->check_failed ? " -> check FAILED" : "");
+    if (c->check_failed) printf("  check failure: %s\n", esp_err_to_name(c->check_err));
+    printf("  times: power-up %lld ms, scan %lld ms, power-down %lld ms, total %lld ms\n", (long long)((t1 - t0) / 1000),
+           (long long)((t2 - t1) / 1000), (long long)((t3 - t2) / 1000), (long long)((t3 - t0) / 1000));
+    print_down(&down);
+    bool off = rails_off();
+    printf("  after: rails %s\n", off ? "off (verified)" : "NOT VERIFIED OFF");
+    if (job.err != ESP_OK) return job.err;
+    if (down.err != ESP_OK || !off) return down.err ? down.err : ESP_ERR_INVALID_STATE;
+    if (st.late || st.refused || bs.underruns) return ESP_ERR_INVALID_RESPONSE;
+    return ESP_OK;
+}
+
+int spike_s4_cmd(int argc, char **argv)
+{
+    s4_t c = {.pgfail_phase = -1};
+    c.dry = argc > 1 && !strcmp(argv[1], "dry");
+    if (argc > 1 && !c.dry) { printf("usage: s4 | s4 dry | s4 dry auto [abort_at] [pgfail_phase]\n"); return 1; }
+    c.autorun = c.dry && argc > 2 && !strcmp(argv[2], "auto");
+    if (c.autorun && argc > 3) c.abort_at = atoi(argv[3]);
+    if (c.autorun && argc > 4) c.pgfail_phase = atoi(argv[4]);
+
+    gpio_set_level(PLUS_PIN_XOE, 0);
+    gpio_set_level(PLUS_PIN_MODE, 0);
+    if (!rails_off()) {
+        uint8_t o;
+        plus_pwr_force_off(&o);
+        printf("S4 refused: rails not verified off; forced off, out0 0x%02x\n", o);
+        return 1;
+    }
+    for (int i = 0; i < PUSH_PHASES; i++)
+        memset(s_push_codes + i * 64, ((i / PUSH_N) & 1) ? 0xAA : 0x55, 64);   // 01 = black, 10 = white
+
+    size_t frame = (size_t)LINES * LINE_BYTES, img = frame * 2;
+    c.glass = heap_caps_aligned_alloc(64, img, MALLOC_CAP_SPIRAM);
+    c.target = heap_caps_aligned_alloc(64, img, MALLOC_CAP_SPIRAM);
+    c.buf[0] = heap_caps_aligned_calloc(64, 1, frame, MALLOC_CAP_SPIRAM | MALLOC_CAP_DMA);
+    c.buf[1] = heap_caps_aligned_calloc(64, 1, frame, MALLOC_CAP_SPIRAM | MALLOC_CAP_DMA);
+    c.max_slots = 256;
+    c.ts = heap_caps_calloc(c.max_slots, sizeof *c.ts, MALLOC_CAP_SPIRAM);
+    int rc = 1;
+    bool bus_up = false;
+    if (!c.glass || !c.target || !c.buf[0] || !c.buf[1] || !c.ts) { printf("PSRAM alloc failed\n"); goto out; }
+
+    plus_bus_cfg_t bc = {.xcl_hz = 20000000, .line_bytes = LINE_BYTES, .lines = LINES, .xle_clocks = 9,
+                         .front_porch = 4, .tail_clocks = 21, .ckv_extra_lines = 5, .route_pads = true};
+    if (plus_bus_init(&bc, c.buf) != ESP_OK) { printf("bus init failed\n"); goto out; }
+    bus_up = true;
+    printf("S4 %s: VCOM -%d mV, %u Hz grid (T = %u us), recovery %d x (%d black, %d white) push frames + GC16\n",
+           c.dry ? (c.autorun ? "DRY AUTO (XOE held low, no key presses)" : "DRY (XOE held low)") : "REAL (glass driven)",
+           VCOM_MV, 1000000u / PERIOD_US, PERIOD_US, PUSH_CYCLES, PUSH_N, PUSH_N);
+
+    esp_err_t err;
+    if (wait_key(&c, 1, "recovery: the screen will flash several times (black/white pushes), then end white") < 0)
+        goto stopped;
+    err = refresh(&c, "1a recovery pushes", &s_push_wf, WHITE, WHITE);
+    if (err == ESP_OK) err = refresh(&c, "1b GC16 white -> white", &plus_wf_gc16, WHITE, WHITE);
+    if (err != ESP_OK) goto failed;
+    if (wait_key(&c, 2, "CLEAN (GC16) to black: the screen flashes, then ends black") < 0) goto stopped;
+    err = refresh(&c, "2 GC16 white -> black", &plus_wf_gc16, WHITE, BLACK);
+    if (err != ESP_OK) goto failed;
+    if (wait_key(&c, 3, "CLEAN (GC16) back to white: the screen flashes, then ends white") < 0) goto stopped;
+    err = refresh(&c, "3 GC16 black -> white", &plus_wf_gc16, BLACK, WHITE);
+    if (err != ESP_OK) goto failed;
+    printf("\n=== S4 sequence complete. Look: uniform white? any stripes or ghost of the black step?\n");
+    if (!c.autorun) { buzz(80); vTaskDelay(pdMS_TO_TICKS(150)); buzz(80); }
+    rc = 0;
+    goto out;
+failed:
+    printf("\n=== S4 stopped on a failure: %s (rails down, see read-back above)\n", esp_err_to_name(err));
+    if (!c.autorun) buzz(400);
+    goto out;
+stopped:
+    printf("\n=== S4 stopped by volume - (rails off)\n");
+    rc = 0;
+out:
+    if (bus_up) plus_bus_deinit();
+    gpio_set_level(PLUS_PIN_XOE, 0);
+    gpio_set_level(PLUS_PIN_MODE, 0);
+    heap_caps_free(c.glass); heap_caps_free(c.target); heap_caps_free(c.buf[0]); heap_caps_free(c.buf[1]);
+    heap_caps_free(c.ts);
+    printf("S4 end: rails %s\n", rails_off() ? "off (verified)" : "NOT VERIFIED OFF");
+    return rc;
+}
