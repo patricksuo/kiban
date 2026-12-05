@@ -417,7 +417,26 @@ fails. Reading INT2 here clears it (DS §8.3.10).
 
 ## 5. API
 
-### 5.1 `kiban/panel.h` (new, both boards)
+### 5.0 Roles of `panel.h` and `epd.h`
+
+Decided (user, 2026-12-05):
+
+- **`panel.h` is the product-facing display interface.** It names refreshes by purpose (clean image, gray content,
+  fast page turn, region) and reports what the board can do through `kiban_panel_caps()`: size, frame format,
+  levels, modes, which modes honour a region. Whether the glass has a controller chip behind it or is driven by
+  kiban itself is not visible through it.
+- **`epd.h` is the low-level driver of one controller chip** (the E-Ink 4's SSD1677). Its modes, native orientation
+  and frame formats are the chip's. Another chip gets its own low-level driver.
+- **Today: two paths.** The Plus implements `panel.h`; the E-Ink 4 keeps `epd.h` and bunko's display layer
+  (`bk_ui/display.c`, the only file that calls the driver) picks one at build time.
+- **When a third board comes**, it implements `panel.h` (over its own chip driver if it has a controller), and the
+  E-Ink 4 gets a thin `panel.h` over `epd.h`: CLEAN → FULL, FAST → PARTIAL, GRAY → the 4-gray overlay, no region
+  (`region_modes` = 0). bunko then uses `panel.h` only, and `epd.h` is used only inside kiban and by spikes.
+- So `panel.h` must not assume the Plus: the frame format comes from `caps` (1, 2 or 4 bpp, always ink scale,
+  0 = paper); modes are named by purpose and listed in `caps`; the glass state and the boot recovery belong to the
+  driver; ghost policy (a clean refresh every N fast ones) stays in the product.
+
+### 5.1 `kiban/panel.h` (new)
 
 ```c
 typedef enum { KIBAN_PANEL_CLEAN, KIBAN_PANEL_GRAY, KIBAN_PANEL_FAST } kiban_panel_mode_t;
@@ -444,19 +463,18 @@ kiban_panel_stats_t kiban_panel_last_stats(void);  // phases, late slots, power-
 esp_err_t kiban_panel_deinit(void);
 ```
 
-- Frame format: portrait, row-major, 2 px per byte, first pixel in the high nibble, value = ink 0 (paper) .. 15
+- Frame format on the Plus (`fb_bpp` = 4): portrait, row-major, 2 px per byte, first pixel in the high nibble, value = ink 0 (paper) .. 15
   (full ink) (Q2). kiban owns rotation, the level map and the drive format.
 - `submit` blocks until the glass is done and the rails are off (Q4). One owner task, as for `epd.h`.
 - `levels` is honest: if calibration finds fewer than 16 distinguishable levels, it says so, and the level map
   folds 16 inputs onto them.
 
-### 5.2 The E-Ink 4 keeps its path
+### 5.2 The E-Ink 4 keeps its path (for now)
 
 Decided (user, 2026-12-04): the E-Ink 4 does **not** move to 4 bpp frames. Its `epd.h` path (1 bpp fast partial,
 1 bpp full, 2 bpp four-gray overlay) and bunko's 2 bpp framebuffer on it stay as they are. Each board takes frames
 in its own native format; `kiban_panel_caps()` reports it, and the Plus is the 4 bpp board. Whether the E-Ink 4
-also gets a thin `panel.h` wrapper around `epd.h` (same calls, native 1/2 bpp frames, no conversion) is decided
-with the board-selection doc, not here.
+gets a thin `panel.h` over `epd.h` is decided by §5.0: not now, when a third board comes.
 
 ### 5.3 What changes for bunko (brief)
 
@@ -523,6 +541,6 @@ volume +. No timed steps.
 | Q10 | Peripheral | LCD_CAM RGB via LL; PARLIO only if S3 shows start jitter |
 | Q11 | Region on CLEAN | Allowed (flashes only the region) |
 | Q12 | Our deviations from the vendor power-up order (thermistor read in standby, VCOM written before the rails) | Vendor order for first light; deviations only after S2 shows they behave |
-| Q13 | The E-Ink 4 also takes 4 bpp submits | **Decided: no** (user, 2026-12-04). Each board keeps its native format; the E-Ink 4 path is unchanged (§5.2) |
+| Q13 | The E-Ink 4 also takes 4 bpp submits | **Decided: no** (user, 2026-12-04). Each board keeps its native format; the E-Ink 4 path is unchanged (§5.2); it gets a `panel.h` over `epd.h` when a third board comes (§5.0) |
 | Q14 | No retries and no restart inside kiban on power-up failure (the vendor retries 3 times, then restarts) | kiban returns the error; the product chooses retry or message |
 | Q15 | Core 0 runs flash code uncached under the stock bootloader: its PMA entries are found locked with a layout that leaves flash unmatched on core 0, presumably set by the stock bootloader `[inference]` (research/005). Repair in the app by programming the unused, unlocked PMA entry 15 on core 0 (flash window, RX, cacheable), or align the IDF version with the stock bootloader | Repair in kiban's Plus board init, first thing on core 0, with a check that entry 7 or 15 already covers flash (the spike does exactly this); changing the bootloader stays out of bounds (CLAUDE.md) |
