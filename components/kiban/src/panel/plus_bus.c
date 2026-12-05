@@ -112,7 +112,7 @@ IRAM_ATTR bool plus_bus_start(int chain)
     return true;
 }
 
-bool plus_bus_busy(void) { return s.busy; }
+IRAM_ATTR bool plus_bus_busy(void) { return s.busy; }   // also called from the slot ISR
 IRAM_ATTR int64_t plus_bus_last_start_us(void) { return s.st.last_start_us; }
 
 void plus_bus_set_end_cb(void (*on_end)(void *arg), void *arg)
