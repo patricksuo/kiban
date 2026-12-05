@@ -345,7 +345,8 @@ static int run_stage(int stage, int argc, char **argv)
         if (argc < 17) { printf("usage: s7ramp m0 .. m15 [dry [auto [abort_at] [pgfail_phase]]]\n"); return 1; }
         for (int i = 0; i < 16; i++) {
             int v = atoi(argv[1 + i]);
-            if (v < 0 || v > 15 || (i && v < map[i - 1])) { printf("map must be 16 levels 0..15, non-decreasing\n"); return 1; }
+            // Not required to be non-decreasing: on this panel levels 2 and 3 are lighter than 4 (S7).
+            if (v < 0 || v > 15) { printf("map must be 16 levels 0..15\n"); return 1; }
             map[i] = (uint8_t)v;
         }
         argc -= 16; argv += 16;

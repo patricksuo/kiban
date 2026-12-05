@@ -137,13 +137,47 @@ def find_fiducials(lum):
             cands.append((area, (cx + sl[1].start) * step, (cy + sl[0].start) * step))
     if len(cands) < 4:
         raise RuntimeError(f"found {len(cands)} square dark blobs, need the 4 fiducials")
-    # The fiducials are the outermost dark squares in the four diagonal directions (the orientation dot and the
-    # path marks lie further in; patches are not square). Tiny specks are ignored.
-    amax = max(c[0] for c in cands)
-    pts = np.array([(x, y) for area, x, y in cands if area > amax / 60])
-    s, d = pts.sum(1), pts[:, 0] - pts[:, 1]
-    tl, br, tr, bl = pts[s.argmin()], pts[s.argmax()], pts[d.argmax()], pts[d.argmin()]
-    return np.array([tl, tr, bl, br])
+    # The photo also holds other dark squares (keyboard keys, the stand). Search for four squares of similar area
+    # placed like the fiducials: TL -> TR is the card's x axis; BL and BR lie along the perpendicular at the card's
+    # aspect; the orientation dot sits right of TL. The best-fitting quadruple wins.
+    cands.sort(reverse=True)
+    cands = cands[:60]
+    pts = np.array([(x, y) for _, x, y in cands])
+    area = np.array([a for a, _, _ in cands], float)
+    span_x, span_y = W - 2 * FID_INSET - FID, H - 2 * FID_INSET - FID   # centre to centre
+    best = None
+    for i in range(len(pts)):
+        for j in range(len(pts)):
+            if i == j or not 0.6 < area[j] / area[i] < 1.6:
+                continue
+            ex = pts[j] - pts[i]
+            dist = np.hypot(*ex)
+            if dist < 8 * np.sqrt(area[i]) * 0.5:
+                continue
+            ey = np.array([-ex[1], ex[0]]) * span_y / span_x   # +y of the card in the image (y down)
+            if ey[1] < 0:
+                continue   # photo must be roughly upright
+            tol = 0.12 * dist   # perspective of a hand-held shot
+            def near(p):
+                dd = np.hypot(*(pts - p).T)
+                k = int(dd.argmin())
+                ok = dd[k] < tol and 0.6 < area[k] / area[i] < 1.6
+                return (k, dd[k]) if ok else (None, None)
+            kb, eb = near(pts[i] + ey)
+            kr, er = near(pts[j] + ey)
+            if kb is None or kr is None:
+                continue
+            dot_at = pts[i] + ex * (DOT_PX + DOT / 2 - FID_INSET - FID / 2) / span_x \
+                + ey * (DOT_PY + DOT / 2 - FID_INSET - FID / 2) / span_y
+            dd = np.hypot(*(pts - dot_at).T)
+            if dd.min() > tol:
+                continue
+            err = eb + er + dd.min()
+            if best is None or err < best[0]:
+                best = (err, pts[i], pts[j], pts[kb], pts[kr])
+    if best is None:
+        raise RuntimeError(f"no four squares placed like the fiducials among {len(pts)} dark squares")
+    return np.array(best[1:])
 
 
 def sample(lum, h, rect, frac=0.5, n=16):
@@ -184,16 +218,19 @@ def analyze_photo(path):
 
 
 def build_map(L):
-    """input i -> waveform level whose L* is nearest to black + (paper - black) * i / 15; non-decreasing."""
+    """input i -> the waveform level whose measured L* is nearest to L*(0) + (L*(15) - L*(0)) * i / 15.
+
+    Input 0 is level 0 and input 15 level 15. The waveform levels are not ordered by lightness on this panel
+    (levels 2 and 3 measure lighter than 4), so the map is monotonic in measured L*, not in level number: an input
+    never gets a level darker than the previous input's."""
     L = np.asarray(L, float)
-    lo, hi = L[0], 100.0
-    out = []
-    for i in range(16):
+    lo, hi = L[0], L[15]
+    out = [0]
+    for i in range(1, 15):
         want = lo + (hi - lo) * i / 15
-        lv = int(np.abs(L - want).argmin())
-        if out and lv < out[-1]:
-            lv = out[-1]
-        out.append(lv)
+        ok = [lv for lv in range(16) if L[lv] >= L[out[-1]]]
+        out.append(min(ok, key=lambda lv: abs(L[lv] - want)))
+    out.append(15)
     return out
 
 
@@ -230,6 +267,8 @@ def cmd_analyze(a):
     if pid in summary:
         mp = build_map(summary[pid]["mean"])
         print(f"\nlevel map from path {pid} ({PATH_NAMES[pid]}): {' '.join(map(str, mp))}")
+        m = summary[pid]["mean"]
+        print("  L* per input: " + " ".join(f"{m[lv]:.0f}" for lv in mp))
         print(f"distinct outputs (caps.levels): {len(set(mp))}")
         summary["map"] = mp
         summary["map_path"] = pid
