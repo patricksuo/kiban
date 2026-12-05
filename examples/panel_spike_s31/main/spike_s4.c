@@ -21,6 +21,10 @@
 // S7 calibration (`s7`, same options, 5 waits): recovery; the card (s7_card.h) by CLEAN from white, by GRAY from
 // white (after CLEAN to white), by GRAY from flat gray 7 (after CLEAN to gray 7), each staying for photos; GC16 ->
 // white. `s7ramp m0 .. m15 [dry ...]`: recovery, GL16 white -> ramp through the map, look, GC16 -> white.
+//
+// S8 abort and recovery (`s8`, same options, 5 waits): recovery; GC16 -> page A; GC16 page A -> page B with the
+// PWR_GOOD check forced to fail at check S8_ABORT_CHECK (XOE low at once, engine stops, power-down), timed and
+// bounded; then the recovery sequence and GC16 white -> page B; the page stays; GC16 -> white.
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -52,6 +56,13 @@
 #define VCOM_MV 1200              // vendor default EPD_VCOM_MV ([source] VB/config.h:20), as in S2
 #define WHITE 0xFF                // two pixels at waveform level 15
 #define BLACK 0x00                // level 0
+#define STAGE_RAMP 70             // run_stage code of `s7ramp`
+// S8: the PWR_GOOD check is made to fail once this many checks have passed in the aborted refresh (about phase 20
+// of 48), and abort -> power-down done must stay within the bound (S2/S4 power-down ≈ 225 ms incl. the wait for
+// the TPS to stop answering, plus at most one slot and the frame in flight).
+#define S8_ABORT_CHECK 20
+#define S8_ABORT_STR "20"
+#define S8_OFF_BOUND_MS 300
 
 // Recovery push frames: PUSH_CYCLES x (PUSH_N black, PUSH_N white); every pixel gets the same code, so the
 // net drive is 0 by construction (design/004 §4.4). The vendor's clear is 3 x (10 black, 10 white, 3 none)
@@ -74,6 +85,8 @@ typedef struct {
     unsigned checks;
     bool check_failed;
     esp_err_t check_err;
+    int64_t abort_us;      // when the check failed (XOE dropped), esp_timer time
+    int64_t engine_end_us, down_end_us;
 } s4_t;
 
 static bool rails_off(void)
@@ -172,6 +185,7 @@ static bool pg_check(void *arg)
     c->checks++;
     if (err != ESP_OK || !pg || inject) {
         gpio_set_level(PLUS_PIN_XOE, 0);
+        c->abort_us = esp_timer_get_time();
         c->check_failed = true;
         c->check_err = err != ESP_OK ? err : inject ? ESP_ERR_INVALID_RESPONSE : ESP_ERR_INVALID_STATE;
         return false;
@@ -231,6 +245,7 @@ static esp_err_t refresh_rg(s4_t *c, const char *name, const plus_wf_t *wf, int 
     gpio_set_level(PLUS_PIN_MODE, 1);
 
     c->checks = 0;
+    c->abort_us = 0;
     c->check_failed = false;
     c->check_err = ESP_OK;
     plus_bus_reset_stats();
@@ -255,6 +270,8 @@ static esp_err_t refresh_rg(s4_t *c, const char *name, const plus_wf_t *wf, int 
     plus_pwr_down_report_t down;
     plus_pwr_down(&down);   // XOE, MODE, SPV low first, then XSTL, then the rails
     int64_t t3 = esp_timer_get_time();
+    c->engine_end_us = t2;
+    c->down_end_us = t3;
 
     plus_bus_stats_t bs;
     plus_bus_get_stats(&bs);
@@ -338,10 +355,10 @@ static const char S5_QUESTIONS[] =
 
 static int run_stage(int stage, int argc, char **argv)
 {
-    s4_t c = {.pgfail_phase = -1, .steps = (stage == 6 || stage == 7) ? 5 : 3};
+    s4_t c = {.pgfail_phase = -1, .steps = (stage == 6 || stage == 7 || stage == 8) ? 5 : 3};
     s_dur_fail = 0;
     uint8_t map[16];
-    if (stage == 8) {   // s7ramp m0 .. m15 [dry [auto ...]]: the map comes first
+    if (stage == STAGE_RAMP) {   // s7ramp m0 .. m15 [dry [auto ...]]: the map comes first
         if (argc < 17) { printf("usage: s7ramp m0 .. m15 [dry [auto [abort_at] [pgfail_phase]]]\n"); return 1; }
         for (int i = 0; i < 16; i++) {
             int v = atoi(argv[1 + i]);
@@ -429,7 +446,44 @@ static int run_stage(int stage, int argc, char **argv)
         err = show(&c, "5 GC16 card -> white", &plus_wf_gc16, NULL);
         if (err != ESP_OK) goto failed;
         printf("\n=== S7 cards complete (screen white). Refreshes outside the 10 %% duration bound: %u\n", s_dur_fail);
-    } else if (stage == 8) {
+    } else if (stage == 8) {   // S8 abort and recovery
+        if (wait_key(&c, 2, "page A by CLEAN (GC16): flashes, then page A (black square top LEFT)") < 0) goto stopped;
+        s6_page(c.target, 0);
+        err = show(&c, "2 GC16 white -> page A", &plus_wf_gc16, NULL);
+        if (err != ESP_OK) goto failed;
+        if (wait_key(&c, 3, "CLEAN to page B, ABORTED at phase 20 of 48: the refresh stops half way, the screen is left"
+                            " in a mixed state") < 0)
+            goto stopped;
+        s6_page(c.target, 1);
+        int keep = c.pgfail_phase;
+        c.pgfail_phase = S8_ABORT_CHECK;
+        err = refresh_rg(&c, "3 GC16 page A -> page B, abort at check " S8_ABORT_STR, &plus_wf_gc16, KEEP, KEEP, NULL);
+        c.pgfail_phase = keep;
+        bool off = rails_off();
+        bool aborted = err == ESP_ERR_INVALID_STATE && c.check_failed && c.abort_us;
+        double to_engine = aborted ? (c.engine_end_us - c.abort_us) / 1000.0 : -1;
+        double to_off = aborted ? (c.down_end_us - c.abort_us) / 1000.0 : -1;
+        printf("  abort: %s; check %u failed; abort -> engine stopped %.1f ms, abort -> power-down done %.1f ms"
+               " (bound %d ms); rails %s\n", aborted ? "as injected" : "NOT AS EXPECTED", c.checks - 1, to_engine,
+               to_off, S8_OFF_BOUND_MS, off ? "off (verified)" : "NOT VERIFIED OFF");
+        if (!aborted || !off || to_off > S8_OFF_BOUND_MS) { err = ESP_FAIL; goto failed; }
+        // glass is now unknown: the next refresh is the recovery (balanced pushes, then GC16 to white).
+        if (wait_key(&c, 4, "recovery (pushes, then CLEAN to white), then page B by CLEAN: look for any trace of the"
+                            " aborted state or of page A") < 0)
+            goto stopped;
+        err = refresh(&c, "4a recovery pushes", &s_push_wf, WHITE, WHITE);
+        if (err == ESP_OK) err = refresh(&c, "4b GC16 white -> white", &plus_wf_gc16, WHITE, WHITE);
+        if (err != ESP_OK) goto failed;
+        s6_page(c.target, 1);
+        err = show(&c, "4c GC16 white -> page B", &plus_wf_gc16, NULL);
+        if (err != ESP_OK) goto failed;
+        if (wait_key(&c, 5, "page B stays (rails off). Report: any ghost? THEN volume + clears to white (CLEAN)") < 0)
+            goto stopped;
+        memset(c.target, WHITE, img);
+        err = show(&c, "5 GC16 page B -> white", &plus_wf_gc16, NULL);
+        if (err != ESP_OK) goto failed;
+        printf("\n=== S8 sequence complete (screen white).\n");
+    } else if (stage == STAGE_RAMP) {
         printf("map:");
         for (int i = 0; i < 16; i++) printf(" %u", map[i]);
         printf("\n");
@@ -530,4 +584,5 @@ int spike_s4_cmd(int argc, char **argv) { return run_stage(4, argc, argv); }
 int spike_s5_cmd(int argc, char **argv) { return run_stage(5, argc, argv); }
 int spike_s6_cmd(int argc, char **argv) { return run_stage(6, argc, argv); }
 int spike_s7_cmd(int argc, char **argv) { return run_stage(7, argc, argv); }
-int spike_s7ramp_cmd(int argc, char **argv) { return run_stage(8, argc, argv); }
+int spike_s7ramp_cmd(int argc, char **argv) { return run_stage(STAGE_RAMP, argc, argv); }
+int spike_s8_cmd(int argc, char **argv) { return run_stage(8, argc, argv); }
