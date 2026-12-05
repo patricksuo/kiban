@@ -1,7 +1,7 @@
 # 006 · Partition table for the E-Ink 4 Plus
 
-Status: draft, 2026-12-05. Decided by the user: the Plus takes kiban's own table now, the E-Ink 4's table v2
-(design/003 §6), with no transition table. Not written to a device yet. Counterpart of design/003; bunko design/021
+Status: 2026-12-05. Decided by the user: the Plus takes kiban's own table now, the E-Ink 4's table v2
+(design/003 §6), with no transition table. **Switched on our unit 2026-12-05 by §6** (§8). Counterpart of design/003; bunko design/021
 stage 2. Open points in §7.
 
 ## 1. Constraints
@@ -222,3 +222,16 @@ esptool --port /dev/cu.usbmodem1101 --before no-reset --after watchdog-reset ver
 | Q2 | When to switch | After bunko's §5 changes for v2 (packs out of the app, settings in `nvs`, guard → other slot; updates still refused), with the runbook (§6) reviewed and the user present |
 | Q3 | Asset slots for larger packs: the 2-bit Plus sizes leave ≈ 92 KiB (2.7 %) before padding and the licence file; 4-bit packs do not fit | Measure the real 30/40 px pack image before building it into a slot. If it does not fit, or for 4-bit packs, a Plus-specific split (smaller app slots, larger asset slots) as a Plus v3, with its own switch |
 | Q4 | Does the full rollback keep our bootloader? | Yes (the stock app is verified under it); the stock bootloader only if ours fails |
+
+## 8. The switch on our unit (2026-12-05)
+
+- §6.1: the backup's SHA-256 matched; 0x8000 (0xC00 B) equal to `pt.bin`, 0x8C00–0x8FFF all 0xFF; the product NVS
+  area and the coredump area all 0xFF (no erase needed); the stock NVS read fresh (3,085 non-0xFF bytes).
+- §6.2: every write and verify in one stub session with no reset, in the §6.2 order; `otadata` read all 0xFF after
+  the erase; the stock NVS at 0x9000 byte-identical to the fresh read afterwards. Then the boot.
+- First boot: the bootloader listed table v2 and loaded the app at 0x40000; bunko read its settings from the
+  product `nvs` and the UI packs from `assets_a` (seq 1, ver 1, 2,161 KiB of 3,420 KiB); Home drawn (recovery +
+  CLEAN 3.0 s). The user saw Home and keys and touch working; VOL− + TOP with `ota_1` empty gave five short
+  buzzes and no restart, as specified (§4).
+- The stock app, `model`, `resources` and `font_data` are gone from the unit; restoring them = §6.4.
+
