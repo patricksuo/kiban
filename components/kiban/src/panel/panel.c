@@ -99,6 +99,31 @@ static bool rails_off(void)
 
 static uint16_t ms(int64_t us) { return us < 0 ? 0 : us / 1000 > 0xFFFF ? 0xFFFF : (uint16_t)(us / 1000); }
 
+// Phase timing summed over the runs of one submit (kiban_panel_stats_t's means); reset at each submit.
+static struct {
+    uint64_t ready, gen[2];
+    uint32_t n;
+} s_acc;
+
+static uint16_t u16(uint32_t v) { return v > 0xFFFF ? 0xFFFF : (uint16_t)v; }
+static uint16_t umax(uint16_t a, uint32_t b) { return b > a ? u16(b) : a; }
+
+static void timing_add(kiban_panel_stats_t *o, const plus_engine_stats_t *st)
+{
+    o->ready_us_max = umax(o->ready_us_max, st->ready_us_max);
+    o->lut_us_max = umax(o->lut_us_max, st->lut_us_max);
+    o->check_us_max = umax(o->check_us_max, st->check_us_max);
+    s_acc.ready += st->ready_us_sum;
+    s_acc.n += st->gen_count;
+    for (int i = 0; i < 2; i++) {
+        o->gen_us_max[i] = umax(o->gen_us_max[i], st->gen_us_max[i]);
+        o->sync_us_max[i] = umax(o->sync_us_max[i], st->sync_us_max[i]);
+        s_acc.gen[i] += st->gen_us_sum[i];
+        o->gen_us_mean[i] = s_acc.n ? u16((uint32_t)(s_acc.gen[i] / s_acc.n)) : 0;
+    }
+    o->ready_us_mean = s_acc.n ? u16((uint32_t)(s_acc.ready / s_acc.n)) : 0;
+}
+
 // One refresh of native region (y0..y1 lines, col0..col1 bus bytes); glass and target are prepared by the caller.
 static esp_err_t run_one(const plus_wf_t *wf, uint16_t y0, uint16_t y1, uint16_t col0, uint16_t col1,
                          uint32_t timeout_ms, kiban_panel_stats_t *o)
@@ -169,6 +194,13 @@ static esp_err_t run_one(const plus_wf_t *wf, uint16_t y0, uint16_t y1, uint16_t
     o->phases += st.phases_scanned;
     o->late += st.late;
     o->refused += st.refused;
+    timing_add(o, &st);
+    ESP_LOGI(TAG, "run %s: %u phases, late %u; ready max %lu mean %lu; gen max %lu/%lu mean %lu/%lu; sync max %lu/%lu;"
+             " lut max %lu; check max %lu us", wf->name, st.phases_scanned, st.late, (unsigned long)st.ready_us_max,
+             (unsigned long)(st.gen_count ? st.ready_us_sum / st.gen_count : 0), (unsigned long)st.gen_us_max[0],
+             (unsigned long)st.gen_us_max[1], (unsigned long)(st.gen_count ? st.gen_us_sum[0] / st.gen_count : 0),
+             (unsigned long)(st.gen_count ? st.gen_us_sum[1] / st.gen_count : 0), (unsigned long)st.sync_us_max[0],
+             (unsigned long)st.sync_us_max[1], (unsigned long)st.lut_us_max, (unsigned long)st.check_us_max);
     o->underruns += bs.underruns;
 
     if (!finished) {
@@ -330,6 +362,7 @@ esp_err_t kiban_panel_submit(const uint8_t *fb, size_t stride, kiban_rect_t r, k
     y1 = (y1 + 3) & ~3;
 
     kiban_panel_stats_t o = {.mode = mode, .temp_c = 25};
+    s_acc = (typeof(s_acc)){0};
     esp_err_t err = ESP_OK;
 
     if (!s.glass_valid) {

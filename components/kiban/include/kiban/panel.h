@@ -68,6 +68,13 @@ typedef struct {
     uint16_t underruns;         // DMA underruns
     bool aborted;               // stopped by a fault or by timeout_ms; the glass state is now unknown
     esp_err_t err;
+    // Phase timing over every waveform run of the submit (a recovery runs three), µs; the slot period is 11765.
+    // ready = slot -> next phase generated and written back (above the period, a later slot is late);
+    // gen = line generation per core ([0] coordinator, [1] worker); check = the per-slot PWR_GOOD read (I2C).
+    uint16_t ready_us_max, ready_us_mean;
+    uint16_t gen_us_max[2], gen_us_mean[2];
+    uint16_t sync_us_max[2];
+    uint16_t lut_us_max, check_us_max;
 } kiban_panel_stats_t;
 
 // Requires kiban_board_init(). Allocates everything the driver uses, once (PSRAM about 1.25 MB, internal about
