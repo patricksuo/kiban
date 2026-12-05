@@ -1,7 +1,7 @@
 # 005 · Board selection: one kiban, two boards
 
-Status: 2026-12-05. Decisions B1–B7 taken by the user the same day (§6). Round 1 implemented except Plus
-power-off (§4.5, next) and checked on the glass (§8). Builds on
+Status: 2026-12-05. Decisions B1–B7 taken by the user the same day (§6). Round 1 implemented, panel checked on
+the glass and power-off checked on the device (§8). Builds on
 002 (public API and rules), 004 (Plus panel driver; §5.0 roles of `panel.h` and `epd.h`) and research/005 (Plus
 board facts). Reviewed once (Gemini 4 Neon); its findings were checked against the sources and are folded in.
 
@@ -210,8 +210,22 @@ Power-off instead, verified in the first round with the user present, on battery
    idles **low**, not high `[source]` `VB/config.h:91`), then the power key. Cold boot after it: P05, P12, P14 as
    the stock firmware sets them.
 
-If both pass, `kiban_power_off()` and `kiban_power_off_for()` exist on the Plus, P13 is allowed for power-off only,
-and bunko's sleep on the Plus becomes power-off.
+**Passed 2026-12-05** (`examples/probe_s31`, details §8). `kiban_power_off()` exists on the Plus; P13 is written only
+low at boot and by it. `kiban_power_off_for()` waits for the RTC wake to be checked on the Plus. bunko's sleep on
+the Plus becomes power-off.
+
+What a power-off test needs on this board (learned the hard way the same day, when the board was left unreachable
+once and the stock app came up garbled once):
+
+- The app under test has a key-only escape that needs no USB: probe_s31's guard task, VOL− + TOP held 3 s → boot
+  partition `ota_0` (stock) and a **whole-chip RTC-watchdog reset**, after TOP (GPIO61, the BOOT strap) is released.
+  A software restart (`esp_restart()`) into the stock app left it garbled and without touch; a watchdog or USB
+  reset does not.
+- A TOP tap reports state by buzz (1 = on, no VBUS; 2 = on, VBUS; none = off).
+- USB attach after a battery boot is handled (`kiban_power_usb_poll()`, §8), otherwise the board is on but unseen.
+- Boot evidence is kept across resets (an RTC-memory ring of the last boots with the expander state before init)
+  and read before anything switches slots: a stock boot overwrites that RTC memory.
+- Holding POWER 15 s cuts power in hardware; POWER 3 s then boots.
 
 ## 5. Products
 
@@ -274,4 +288,19 @@ manabu stays an E-Ink 4 build.
     freed later by the idle task), init again, recovery. Every refresh 0 late, 0 refused, 0 underruns, rails off.
     The user saw every step as intended: clean white after recovery, an even ramp, nothing outside the region
     changed.
+- Power-off and cold boot, checked on the device 2026-12-05:
+  - `kiban_power_off()` (P13 100 ms high / 100 ms low, idle low) cuts power **with USB attached** too: the USB device
+    vanished < 1 s after the first pulse. POWER ~3 s boots it.
+  - After the cut the expander comes up at its power-on default (output 0xffff, config 0xffff; reset reason
+    power-on), i.e. every pin an input pulled high (TCA9555 internal 100 kΩ pull-ups, datasheet): P13 high, P04
+    (amp enable) high. Board init now sets port 0 and 1 as the stock firmware does: P04 low, P05 on, P13 low at
+    every boot, P12 / P14 high where not already high; read back output 0xf7e0 / config 0xe3c0 (the outputs as
+    stock's 0x1420; the other latch bits belong to inputs).
+  - Full battery cycle: USB out, POWER held 3 s → probe_s31's guard powers off; TOP tap: no buzz; POWER 3 s boots;
+    TOP tap: 1 buzz; USB in → seen at once; the boot ring shows the power-on boot with the expander at 0xffff /
+    0xffff.
+  - USB attach after a battery boot: reproduced on the Plus (cable plugged later: no USB device, as on the E-Ink 4);
+    fixed by the E-Ink 4's D+ pull-up override while VBUS is absent, polled once a second. The VBUS bit (CX25601N
+    0x1F bit 7) reads as on the E-Ink 4: 0x00 with USB, set without. A whole-chip watchdog reset also brings USB
+    back.
 
