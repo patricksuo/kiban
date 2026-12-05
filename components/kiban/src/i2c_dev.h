@@ -1,11 +1,27 @@
-// Internal: shared, locked I2C device handles for the board's register-mapped chips.
+// Internal: shared, locked I2C device handles for the board's register-mapped chips, and the one transfer path
+// every kiban I2C access uses.
 #pragma once
 
 #include <stddef.h>
 #include <stdint.h>
+#include "driver/i2c_master.h"
 #include "esp_err.h"
 
 #define KIBAN_I2C_XFER_TIMEOUT_MS 50
+#define KIBAN_I2C_RX_MAX 32
+
+// Every kiban I2C transfer goes through here (design/005 §8, 2026-12-05):
+// - one bus-wide lock: transfers never overlap, whichever task or device;
+// - reads land in a static bounce buffer and are copied out only on success, so an interrupt that completes after
+//   the caller gave up (timeout) cannot write into the caller's stack;
+// - on the E-Ink 4 Plus, after any failed transfer, a short pause and a "cleanser": one successful 1-byte read from
+//   the TCA9555 (always present). Reason: in ESP-IDF 6.1.1's i2c_master a read that NACKs or times out leaves
+//   `contains_read` set (cleared only by the receive ISR, i2c_master.c:292 / :777; not by the next transaction start
+//   nor by i2c_master_probe), so a later transaction's ISR copies RX bytes through stale read state. On the Plus this
+//   corrupted TCA9555 read-modify-writes (P05 cleared) and stacks (two panics). The cleanser's completion clears it.
+// w/wn: bytes to write (wn > 0); r/rn: bytes to read after a repeated start (rn = 0: write only, rn <= KIBAN_I2C_RX_MAX).
+esp_err_t kiban_i2c_xfer(i2c_master_dev_handle_t h, const uint8_t *w, size_t wn, uint8_t *r, size_t rn, int timeout_ms);
+void kiban_i2c_counts(uint32_t *failures, uint32_t *cleansed);   // failed transfers / cleansers that succeeded
 
 esp_err_t kiban_i2c_rd(uint8_t addr, uint8_t reg, uint8_t *buf, size_t n);
 esp_err_t kiban_i2c_wr(uint8_t addr, uint8_t reg, uint8_t val);
