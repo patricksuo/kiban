@@ -1,5 +1,6 @@
 // Key escapes and boot evidence for probe_s31 (design/005 §4.5). A background task watches the keys with raw reads
 // (it never calls kiban_keys_*, which the console commands own):
+//   - Once a second: kiban_power_usb_poll() (USB D+ pull-up off while there is no VBUS).
 //   - TOP short press: alive ping. 1 buzz = no VBUS, 2 buzzes = VBUS (kiban_power_usb_poll).
 //   - VOL- + TOP held 3 s: 2 long buzzes, boot partition = ota_0 (stock), restart. Needs no USB.
 //   - POWER held 3 s, only after POWER was seen released since boot (the power-on press is not a shutdown):
@@ -111,11 +112,16 @@ static void guard_task(void *arg)
 {
     (void)arg;
     bool power_armed = false;         // POWER seen released since boot
-    int64_t power_down_at = 0, combo_at = 0, top_at = 0;
+    int64_t power_down_at = 0, combo_at = 0, top_at = 0, last_usb_poll = 0;
     bool top_was = false, combo_fired = false, top_spoiled = false;
     for (;;) {
         vTaskDelay(pdMS_TO_TICKS(50));
         if (atomic_load(&s_busy)) { power_down_at = combo_at = 0; top_was = false; continue; }
+        // Once a second: VBUS -> USB D+ pull-up (a cable plugged in after a battery boot must be seen by the host).
+        if (esp_timer_get_time() - last_usb_poll >= 1000000) {
+            last_usb_poll = esp_timer_get_time();
+            kiban_power_usb_poll(NULL);
+        }
         uint16_t in;
         if (kiban_ioexp_read16(KIBAN_IOEXP_REG_INPUT, &in) != ESP_OK) { vTaskDelay(pdMS_TO_TICKS(950)); continue; }
         const int64_t now = esp_timer_get_time();

@@ -8,6 +8,7 @@
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "hal/usb_serial_jtag_ll.h"
 #include "plus_pins.h"
 #include "plus_power.h"
 #include "ioexp_port.h"
@@ -81,10 +82,30 @@ esp_err_t kiban_power_off(uint32_t max_ms)
     return ESP_ERR_TIMEOUT;
 }
 
+// As on the E-Ink 4 (research/003 "USB attach on battery"): awake on battery, the USB-Serial/JTAG D+ pull-up keeps a
+// plugged-in Mac from seeing the cable at all (no CC attach, no VBUS), so it is forced off while VBUS is absent and
+// given back when VBUS comes. Reproduced on the Plus 2026-12-05 (booted on battery, USB plugged later: no device);
+// the VBUS bit (CX25601N 0x1F bit 7) was checked on the Plus the same day: 0x00 plugged, set unplugged. Only while
+// GPIO36 routes the port to USB-Serial/JTAG (always, until a USB drive mode exists).
 esp_err_t kiban_power_usb_poll(bool *vbus)
 {
+    static int s_forced = -1;   // D+ pull-up forced off: 1 yes, 0 no, -1 not set yet (USJ default: on)
     bool in;
     ESP_RETURN_ON_ERROR(kiban_charger_vbus_present(&in), TAG, "vbus");
     if (vbus) *vbus = in;
+    if (s_forced != !in) {
+        if (in) {
+            // conf0.dp_pullup is used with the override off as well: back to its reset value (1) first, or the host
+            // sees no device [measured on the E-Ink 4]
+            const usb_serial_jtag_pull_override_vals_t dflt = {.dp_pu = true};
+            usb_serial_jtag_ll_phy_enable_pull_override(&dflt);
+            usb_serial_jtag_ll_phy_disable_pull_override();
+        } else {
+            const usb_serial_jtag_pull_override_vals_t off = {0};
+            usb_serial_jtag_ll_phy_enable_pull_override(&off);
+        }
+        s_forced = !in;
+        ESP_LOGI(TAG, "VBUS %s: USB D+ pull-up %s", in ? "in" : "out", in ? "on" : "forced off");
+    }
     return ESP_OK;
 }
