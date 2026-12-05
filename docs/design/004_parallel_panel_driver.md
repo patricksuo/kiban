@@ -305,8 +305,8 @@ GPIOs. **Turning the high voltage off therefore needs I²C**; only XOE can be dr
 
 Precondition: the camera/screen rail (TCA P05, high = on) is on. The stock firmware leaves it on (research/005);
 the vendor names it a camera **and screen** rail (`VB/config.h:47`). What it feeds (panel logic, TPS65185 input or
-only the camera) is `[to-verify]`. kiban owns P05: the panel driver turns it on at init if it is off and waits the
-vendor's rail settle time; it is not used as an off-path until its role is known.
+only the camera) is `[to-verify]`. kiban owns P05: the Plus board init turns it on if it is off and waits the
+vendor's rail settle time, and never turns it off (005 §4.2).
 
 **The power-up uses the vendor order exactly** `[source]` (`VD/panel/epd_board_adapter.c:864-990`; line numbers below
 are in this file), implemented in `plus_power.c` (`plus_pwr_up`, steps 1–8; step 9 belongs to the scan):

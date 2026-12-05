@@ -1,140 +1,252 @@
 # 005 · Board selection: one kiban, two boards
 
-Status: draft, 2026-12-05, for discussion. Nothing here is implemented. Decisions marked **Default** wait for the
-user. Builds on 002 (public API and rules), 004 (Plus panel driver, §5.0 roles of `panel.h` and `epd.h`) and
-research/005 (Plus board facts).
+Status: draft, 2026-12-05. Decisions B1–B7 taken by the user the same day (§6); nothing implemented yet. Builds on
+002 (public API and rules), 004 (Plus panel driver; §5.0 roles of `panel.h` and `epd.h`) and research/005 (Plus
+board facts). Reviewed once (Gemini 4 Neon); its findings were checked against the sources and are folded in.
 
 ## 0. Scope
 
-- How a product build chooses the board, how the sources are laid out, and which public headers exist on which
-  board.
-- The Plus bring-up (`kiban_board_init()` on the S31) and the rules it must keep.
-- Not in scope: the panel driver itself (004), bunko's two-size, two-depth `bk_gfx` (bunko doc), new Plus-only
-  features beyond a list (front light, camera, modem).
+- How a product build chooses the board, how the sources are laid out, which public headers and functions exist on
+  which board, and what that changes for products.
+- The Plus bring-up (`kiban_board_init()` on the S31) and the rules it keeps.
+- Not in scope: the panel driver itself (004), bunko's two-size, two-depth `bk_gfx` (bunko doc), Plus features
+  beyond a list (front light, camera, modem).
 
-## 1. Choosing the board
+## 1. Choosing the board and building
 
-**Default: a Kconfig choice `KIBAN_BOARD`, with the default taken from the IDF target.**
+### 1.1 Kconfig
+
+A choice, default from the IDF target (B1):
 
 ```
 choice KIBAN_BOARD
-    default KIBAN_BOARD_EINK4      if IDF_TARGET_ESP32S3
-    default KIBAN_BOARD_EINK4PLUS  if IDF_TARGET_ESP32S31
-config KIBAN_BOARD_EINK4      depends on IDF_TARGET_ESP32S3
-config KIBAN_BOARD_EINK4PLUS  depends on IDF_TARGET_ESP32S31
+    prompt "Target board"
+    default KIBAN_BOARD_EINK4 if IDF_TARGET_ESP32S3
+    default KIBAN_BOARD_EINK4PLUS if IDF_TARGET_ESP32S31
+
+    config KIBAN_BOARD_EINK4
+        bool "Metalio E-Ink 4 (ESP32-S3)"
+        depends on IDF_TARGET_ESP32S3
+    config KIBAN_BOARD_EINK4PLUS
+        bool "Metalio E-Ink 4 Plus (ESP32-S31)"
+        depends on IDF_TARGET_ESP32S31
 endchoice
 ```
 
-- Build time only: one image per board. A runtime switch would carry both drivers in every image and gains
-  nothing, since a chip runs on one board.
-- Why not the target alone: a later board may use the same chip as an existing one (the E-Ink 4 and a third
-  S3 board, for example). The choice keeps that open at no cost today.
-- Products see `CONFIG_KIBAN_BOARD_*` through `sdkconfig.h` and `kiban_board_name()` (a string for logs).
+- Build time only: one image per board.
+- Why not the target alone: a later board may share a chip with an existing one. The choice costs nothing today.
+- The existing E-Ink 4 options (`KIBAN_EPD_BUSY_TIMEOUT_MS`, `KIBAN_EPD_SPI_HZ`) get `depends on KIBAN_BOARD_EINK4`.
+- Products see `CONFIG_KIBAN_BOARD_*` through `sdkconfig.h`; `kiban_board_name()` returns a string for logs.
 
-## 2. Source layout
+### 1.2 CMake
+
+- ESP-IDF evaluates each component's `CMakeLists.txt` once before the configuration exists (early expansion), to
+  collect requirements. So `REQUIRES` / `PRIV_REQUIRES` are chosen by `IDF_TARGET` (`esp32s3` / `esp32s31`), and
+  `SRCS` by `CONFIG_KIBAN_BOARD_*` inside `if(NOT CMAKE_BUILD_EARLY_EXPANSION)`.
+- The Plus panel sources (`src/panel/`) are compiled with `-O2`: at the default optimisation `phase_line()` does
+  not fit the 11.76 ms phase period (004 §3.3; the spike builds them with `-O2`, and even then the margin is
+  ≈ 0.8 ms).
+- The panel driver calls DMA and timer functions from an ISR. `src/panel/` checks the required options with
+  `#error`, as `kiban_usb` does for its own: `CONFIG_GDMA_CTRL_FUNC_IN_IRAM`, `CONFIG_GDMA_ISR_HANDLER_IN_IRAM`,
+  `CONFIG_GPTIMER_ISR_HANDLER_IN_IRAM`. A Plus product's `sdkconfig.defaults` needs those three,
+  QIO flash, `CONFIG_SPIRAM_MEMTEST=n` against the bootloader's 9 s watchdog, and panic → reboot.
+- IDF versions: the E-Ink 4 builds as today (bunko on 6.0.2); the Plus is built and tested with 6.1.1 only.
+
+## 2. Sources and public headers
+
+### 2.1 Layout
 
 ```
 components/kiban/
-  include/kiban/          public headers, one set (§3)
-  src/                    shared drivers: i2c_dev, ioexp (TCA9555), sensors (BQ27220, PCF8563, SC7A20H),
-                          charger (CX25601N), battery, battery_soc, haptic front end, keys front end
-  src/board/eink4/        board.c, pins, epd.c, touch_cst816s.c, audio, power
-  src/board/eink4plus/    board.c, pins, touch_ft6336u.c, audio, power
-  src/panel/              Plus panel driver (004), compiled only for the Plus
+  include/kiban/          public headers, one set (§2.3)
+  src/                    drivers for chips both boards carry: i2c_dev, ioexp (TCA9555), sensors (BQ27220,
+                          PCF8563, SC7A20H), charger (CX25601N), battery, battery_soc; front ends of keys and haptic
+  src/board/eink4/        board.c, pins.h, epd.c, touch (CST816S), sdcard, audio, power, key and motor back ends
+  src/board/eink4plus/    board.c, pins.h, touch (FT6336U), power, key and motor back ends, stubs (§3)
+  src/panel/              Plus panel driver (004)
 ```
 
-- `CMakeLists.txt` adds `src/board/<board>/` and, for the Plus, `src/panel/`, by the Kconfig choice.
-- Both boards carry the same chips for the expander, gauge, RTC, accelerometer and charger (research/005 probe:
-  TCA9555, BQ27220, PCF8563, SC7A20H, CX25601N), so those drivers stay shared and take bus and pins from the board.
-- **Pin macros leave the public headers** (`KIBAN_PIN_*`, `KIBAN_EPD_PIN_*` move to `src/board/<board>/pins.h`).
-  Neither bunko nor manabu uses them (checked 2026-12-05: only kiban's own sources do). It is a public-header
-  change, so the minor version goes up (0.5.0).
+Drivers that look shared but hold board facts today, and how they split:
 
-## 3. Headers per board
+| Today | Board fact in it | Split |
+|---|---|---|
+| `keys.c` | POWER and the top key read as GPIOs | front end (debounce, events) shared; raw sampling per board (Plus: POWER is TCA P17, top key GPIO61) |
+| `haptic.c` | motor on GPIO44 | per board (Plus: TCA P03) |
+| `sdcard.c` | 1-bit bus, DAT3 on GPIO46 | per board |
+| `battery_soc` | 1000 mAh, E-Ink 4 OCV curve and sleep draw | constants come from the board (Plus: 2000 mAh cell, 4.3 V full `[source]`) |
+| `ioexp.c`, `touch.c` | 400 kHz hard-coded | take `kiban_board_i2c_hz()` |
+| `sensors.c` `kiban_rtc_wake_after` | RTC INT reaches the power switch | on the Plus the RTC INT goes to TCA P16 `[source]`: it cannot power the board on; documented, behaviour in the power round |
+
+### 2.2 One owner of the TCA9555
+
+Today `ioexp.c` and the panel's `plus_power.c` each open the expander with their own handle and lock, and
+`kiban_ioexp_set()` writes both ports. On the Plus that is a race (a motor pulse and a refresh can overwrite each
+other's port-0 bits) and every write rewrites port 1 (P12, P13, P14).
+
+**Rule:** `ioexp.c` owns the device handle and the lock. It offers an internal masked write of one port
+(`kiban_ioexp_port_update(port, mask, value)`, one byte, read-modify-write under the lock). `plus_power.c`, the
+Plus motor and the Plus board init use only that. Port 1 is never written on the Plus in the first round.
+
+### 2.3 Board facts out of the public headers (B2)
+
+Moved to `src/board/<board>/pins.h` (minor version 0.5.0):
+
+| Header | Macros |
+|---|---|
+| `board.h` | `KIBAN_PIN_*` |
+| `epd.h` | `KIBAN_EPD_PIN_*` |
+| `ioexp.h` | the pin numbers `KIBAN_IOEXP_USB_MUX_SEL` … `KIBAN_IOEXP_ACCEL_INT` (register addresses stay) |
+| `sdcard.h` | `KIBAN_SD_PIN_*` |
+| `audio.h` | `KIBAN_AUDIO_PIN_*`, `KIBAN_AUDIO_UART_*` |
+| `touch.h` | `KIBAN_TOUCH_ADDR` |
+| `battery_soc.h` | `KIBAN_BATTERY_CAPACITY_MAH` → `kiban_board_battery_mah()` |
+
+Users to update in the same change: `kiban_usb` (USB mux bit), `examples/probe` (power key, capacity), bunko
+`bk_ui/battery.c` (capacity). The expander bits matter most: on the Plus, E-Ink 4's bit 1 (`PA_SWITCH`) is the
+TPS65185 PWRUP line.
+
+`epd.h` exists only on the E-Ink 4 and `panel.h` only on the Plus: each starts with
+`#if defined(ESP_PLATFORM) && !CONFIG_KIBAN_BOARD_…` `#error`. The `ESP_PLATFORM` test keeps bunko's host tests,
+which include `kiban/epd.h` without `sdkconfig.h`, building.
+
+## 3. Functions per board, first round
 
 | Header | E-Ink 4 | Plus, first round | Plus facts |
 |---|---|---|---|
-| `board.h` | as today | yes | I²C SDA 0 / SCL 1; TCA9555 0x20; expander INT GPIO2 |
-| `ioexp.h` | as today | yes (shared driver) | |
-| `keys.h` | as today | yes | VOL+ P10, VOL− P11, POWER P17 (low = pressed); top key GPIO61, internal pull-up required; cover keys from touch at y = 1600, x = 100 / 200 / 300 |
-| `touch.h` | CST816S | yes, FT6336U | 0x38, INT GPIO5, portrait x 0–683, y 0–1215 |
-| `sensors.h` | as today | yes (shared) | BQ27220 0x55 (design capacity unconfigured, % unusable as on the E-Ink 4), PCF8563 0x51 (INT on P16), SC7A20H 0x19 |
-| `charger.h` | as today | **read-only** (§4.3) | CX25601N 0x6B; stock sets VREG 4400 mV, ICHG 960 mA |
-| `battery.h`, `battery_soc.h` | as today | yes, reading only | cell "424860-2000", 2000 mAh `[source]` |
-| `haptic.h` | GPIO44 | yes | motor on TCA P03, high = on |
-| `panel.h` | no (`epd.h`, 004 §5.0) | **yes** | 004 |
+| `board.h` | as today | yes; `kiban_board_rail_set()` → `ESP_ERR_NOT_SUPPORTED` | I²C SDA 0 / SCL 1; TCA9555 0x20; expander INT GPIO2 |
+| `ioexp.h` | as today | yes (§2.2) | |
+| `keys.h` | as today | yes | VOL+ P10, VOL− P11, POWER P17 (low = pressed); top key GPIO61 (internal pull-up required); cover keys from touch at y = 1600, x = 100 / 200 / 300 |
+| `touch.h` | CST816S | FT6336U; `kiban_touch_reset()`, `kiban_touch_sleep()` → `ESP_ERR_NOT_SUPPORTED` (P12 is shared; the vendor does the same `[source]`) | 0x38, INT GPIO5, portrait x 0–683, y 0–1215 |
+| `sensors.h` | as today | yes | BQ27220 0x55, PCF8563 0x51, SC7A20H 0x19 |
+| `charger.h` | as today | reads only (§4.3) | CX25601N 0x6B; stock VREG 4400 mV, ICHG 960 mA |
+| `battery.h`, `battery_soc.h` | as today | yes | cell 424860-2000, 2000 mAh `[source]` |
+| `haptic.h` | GPIO44 | yes | TCA P03, high = on |
+| `panel.h` | no (004 §5.0) | yes | 004 |
 | `epd.h` | yes | no | |
+| `power.h` | as today | light sleep; `kiban_power_usb_poll()` from the charger's VBUS bit; `kiban_power_prepare()` stops the motor only; no deep sleep, no power-off (§4.5) | |
 | `sdcard.h` | 1-bit | later | SDMMC slot 0, 4-bit: CLK 24, CMD 25, D0–D3 20–23 `[source]` |
-| `audio.h` | BT module, I²S slave | later | the same scheme `[source]`: I²S BCLK 42 / WS 43 / DOUT 44 / DIN 45, AT UART TX 39 / RX 38; amp enable P04; amp and BT share rail P14 |
-| `power.h` | as today | later, sleep only | power-off is a pulse train on P13 (15 × 100 ms, `[source]`): **not touched** until decided (§4.2) |
+| `audio.h` | BT module | later | same scheme `[source]`: I²S BCLK 42 / WS 43 / DOUT 44 / DIN 45, AT UART TX 39 / RX 38, amp enable P04, amp and BT on rail P14 |
+| `kiban_usb` | as today | later (stub) | the vendor runs the USB SD reader on the S31's high-speed UTMI port, switched by GPIO36 `[source]`; needs `sdcard.h` first |
 | front light (new) | — | later | GPIO6 cool, GPIO7 warm, vendor caps duty at 10 % `[source]` |
 | camera, 4G modem | — | not planned | |
 
-"Later" means: the header exists on the Plus but returns `ESP_ERR_NOT_SUPPORTED` until its round, so a product
-builds unchanged and finds out at run time.
+"Later" means:
+
+- Functions that return `esp_err_t` exist and return `ESP_ERR_NOT_SUPPORTED`, so a product builds unchanged.
+  `kiban_usb` follows the same rule on the Plus instead of its `#error`.
+- Functions that cannot report an error (`kiban_power_deep_sleep()` and `kiban_power_off_for()`, both noreturn;
+  `kiban_sd_card()`, `kiban_sd_mount_point()`, the audio frame counters) are **not declared** on the Plus until
+  their round. A product that calls them gets a compile error at exactly the place where it must choose what to do
+  on the Plus. In bunko that is the sleep path (§5).
 
 ## 4. Plus bring-up
 
 ### 4.1 Order of `kiban_board_init()` on the Plus
 
-1. I²C master on SDA 0 / SCL 1.
-2. TCA9555 with retries, as on the E-Ink 4. Read output and configuration first (boot info, as `kiban_board_boot_info`).
-3. Write only the bits kiban owns, output latch before direction: P00–P02 low (panel power control, the TPS
-   asleep), P03 low (motor). Every other bit stays as found (§4.2).
-4. Touch out of reset only if the stock state left it in reset (P12 is shared with the modem and camera; it read
-   high under the stock firmware, research/005).
-5. The top key's internal pull-up on GPIO61.
-6. No charger writes (§4.3).
+1. Panel pins safe before anything else (`plus_pins_init_safe()`, 004 §4.4): XOE low first, then every bus pin an
+   output, low. A reset in the middle of a refresh can leave the TPS65185 powered, since the expander keeps its
+   outputs across resets.
+2. GPIO36 high, level before direction: the USB-C port stays on USB-Serial/JTAG (research/005).
+3. I²C master on SDA 0 / SCL 1.
+4. TCA9555 with retries; output and configuration read first (boot info).
+5. Port 0 only, one byte at a time, output level before direction:
+   - P01 (PWRUP) and P00 (VCOM_CTRL) low, then P02 (WAKEUP) low: the rails are forced off (`plus_pwr_force_off`,
+     004 §4.3);
+   - P03 (motor) low;
+   - **P05 on if it is off, never off** (§4.2).
+6. The `esp_restart()` shutdown handler that forces the rails off (004 §4.4).
+7. GPIO61 input with the internal pull-up.
+8. Core 0 check (§4.4).
+9. No charger writes (§4.3).
 
-### 4.2 Expander bits kiban does not touch
+### 4.2 Expander bits
 
-| Bit | Function `[source]` | Rule |
+| Bit | Function `[source]` | First round |
 |---|---|---|
-| P04 | amp enable | left as found until the audio round |
-| P05 | camera / screen rail | never switched (shared with the panel) |
-| P12 | touch / modem / camera reset | never pulled low |
-| P13 | power-off pulse line | never pulsed |
-| P14 | modem + BT + amp rail | never switched |
+| P00–P02 | TPS65185 VCOM_CTRL, PWRUP, WAKEUP | the panel driver's (004) |
+| P03 | motor | `haptic.h` |
+| P04 | amp enable | not touched (audio round) |
+| P05 | camera / screen rail | **turned on if off, never turned off.** The stock firmware drives it high at every boot (`VD/panel/epd_board_adapter.c:196-197`). After a real power cut the expander resets to all inputs, so a driver that never writes P05 would leave the panel dark at the next boot. After turning it on, wait the vendor's settle time (80 ms) before the first refresh. 004 §4.2 refers here. |
+| P12 | touch / modem / camera reset | not touched |
+| P13 | power-off pulse line | not touched (§4.5) |
+| P14 | modem + BT + amp rail | not touched |
 
-These match the standing rules of the bring-up. Power-off and the shared rails get their own round with
-measurements; until then `power.h` on the Plus offers light and deep sleep only.
+P12 and P14: the stock firmware also drives them high at every boot. After a real power cut they would be inputs
+too. That case only arises once power-off exists, so it belongs to §4.5.
 
-### 4.3 Charging
+### 4.3 Charging (B4)
 
-002 §2 says: "The charge policy is enforced at every `kiban_board_init()`; VREG ≤ 4200 mV until the cell rating is
-confirmed". On the Plus the stock firmware sets 4400 mV, and the cell is likely a 4.4 V one (research/005).
-Enforcing 4200 mV is a charger write, and no charger writes are allowed on the Plus until the cell rating is known.
+002 §2 enforces VREG ≤ 4200 mV at every `kiban_board_init()`. On the Plus the stock firmware sets 4400 mV and the
+cell is likely a 4.4 V one (research/005); writing the charger is not allowed until the cell rating is known.
 
-**Default:** on the Plus, `kiban_board_init()` behaves as `leave_charger = true`: the charger is read, never
-written; `kiban_board_charger_ok()` reports false with a reason. 002 §2 gets a Plus exception that points here.
-The real policy follows once the cell rating is confirmed.
+- `kiban_board_init()` behaves as `leave_charger = true`.
+- In `charger.c`, `kiban_charger_apply()` and `kiban_charger_set_enabled()` return `ESP_ERR_NOT_SUPPORTED` on the
+  Plus without any I²C traffic. So the battery temperature gate cannot write either.
+- `kiban_board_charger_ok()` stays `bool` and returns false; the log says why (read-only board). bunko's message
+  "charging stays disabled" is wrong on the Plus (charging runs under the stock settings) and changes (§5).
+- Two fixes found on the way, both boards: `charger.c` creates its lock lazily and assumes the first call is in
+  board init (not true when board init skips the charger): create it once safely, as `i2c_dev.c` does.
+  `battery.c` `temperature_gate()` returns before writing `*blocked` when the policy is not in force: set it first.
 
-### 4.4 Core 0 PMA
+### 4.4 Core 0
 
-Under our bootloader, core 0 runs flash code at full speed without any repair (research/005). The spike's repair
-does not move into kiban. 004 Q15 is closed by that.
+Under our bootloader, core 0 runs flash code at full speed without repair (research/005), so the spike's PMA repair
+does not move into kiban (004 Q15). A unit with the stock bootloader would run core 0's flash code ≈ 200× slower
+and miss the panel's phase period. Plus board init checks PMA entry 7 on core 0 and logs an error if no entry gives
+cacheable execution over flash. Our bootloader is a prerequisite of a Plus build.
+
+### 4.5 Sleep and power-off (B5)
+
+bunko's sleep path today calls `kiban_power_deep_sleep()` with the power key as the only wake source. On the Plus
+the power key is TCA P17, not a wake-capable GPIO, and the top key GPIO61 is not an RTC GPIO, so the board might
+never wake. **No deep sleep on the Plus in the first round** (§3).
+
+Power-off instead, verified in the first round with the user present, on battery:
+
+1. The stock firmware (still in `ota_0`): power off, then the power key powers it on. This shows the hardware path
+   without our code.
+2. Our app: the same pulse train on P13 (the E-Ink 4's `kiban_power_off()` does it on its P1.3; on the Plus the line
+   idles **low**, not high `[source]` `VB/config.h:91`), then the power key. Cold boot after it: P05, P12, P14 as
+   the stock firmware sets them.
+
+If both pass, `kiban_power_off()` and `kiban_power_off_for()` exist on the Plus, P13 is allowed for power-off only,
+and bunko's sleep on the Plus becomes power-off.
 
 ## 5. Products
 
-- bunko's display layer picks `epd.h` or `panel.h` by `CONFIG_KIBAN_BOARD_*` (004 §5.0); `bk_gfx` gets the Plus
-  size and depth (bunko doc).
-- Key and touch events keep their names; the Plus has the same seven keys (POWER, the top key as AI, VOL+, VOL−,
-  cover LEFT / MIDDLE / RIGHT).
-- manabu is untouched: it stays an E-Ink 4 build.
+bunko on the Plus needs, besides the display (004 §5.3):
 
-## 6. To decide
+- `bk_ui/display.c`: `panel.h` instead of `epd.h` (004 §5.0).
+- `bk_ui/input.c`: the panel height from `bk_gfx` / the display layer, not `KIBAN_EPD_PORTRAIT_H` (800 would treat
+  y 800–1215 on the Plus as off-panel cover-key taps).
+- `bk_ui/battery.c`: `kiban_board_battery_mah()`.
+- Sleep path: power-off once §4.5 passes; until then no sleep on the Plus.
+- `main.c`: the charger message.
+- `kiban_usb`: unchanged calls; on the Plus they return `ESP_ERR_NOT_SUPPORTED` until the SD round.
 
-| # | Question | Default |
+Keys keep their names: the Plus has the same seven (POWER, top key as AI, VOL+, VOL−, cover LEFT / MIDDLE / RIGHT).
+manabu stays an E-Ink 4 build.
+
+002 §2 gets two Plus exceptions, both pointing here: Tasks (the panel worker task, 004 Q1) and Charging (§4.3).
+
+## 6. Decisions
+
+| # | Question | Decided (user, 2026-12-05) |
 |---|---|---|
 | B1 | How the board is chosen | Kconfig choice, default by target (§1) |
-| B2 | Pin macros out of the public headers (0.5.0) | Yes (§2) |
-| B3 | Plus headers in the first round | board, ioexp, keys, touch, sensors, charger (read-only), battery, haptic, panel; the rest return `ESP_ERR_NOT_SUPPORTED` (§3) |
-| B4 | Charging on the Plus | Read-only until the cell rating is confirmed (§4.3) |
-| B5 | Power-off on the Plus | Not in the first round; sleep only (§4.2) |
+| B2 | Board facts out of the public headers (0.5.0) | Yes, the full list of §2.3 |
+| B3 | Plus functions in the first round | §3 |
+| B4 | Charging on the Plus | Read-only, enforced in `charger.c` (§4.3) |
+| B5 | Sleep and power-off on the Plus | No deep sleep; power-off verified in the first round (§4.5) |
+| B6 | P05 | Turned on if off, never off (§4.2) |
+| B7 | `kiban_usb` on the Plus | Stub now; the USB SD reader with the SD round |
 
 ## 7. Open items
 
-- The cell's rated charge voltage (4.2 or 4.4 V): label or vendor answer.
-- Whether the top key (GPIO61) can wake from deep sleep, and which keys can.
-- The expander INT on the Plus: whether P1 bits toggle on their own as on the E-Ink 4 (002 §4 item 1), before keys
-  rely on it.
+- The cell's rated charge voltage (4.2 or 4.4 V).
+- What P05 feeds (panel logic, the TPS65185 input, or only the camera).
+- Which keys can wake the S31 from deep sleep, if any; whether the expander INT (GPIO2) can.
+- Whether the Plus expander's port-1 inputs toggle on their own, as P1.2 does on the E-Ink 4 (002 §4 item 1).
+- `plus_engine` allocates its LUT and worker on the first run and has no teardown: `panel.h` needs an init and a
+  deinit (004 §2.1 rule: allocate at init). Also to define with `panel.h`: `kiban_panel_config_t`,
+  `kiban_panel_stats_t`, and what `timeout_ms` means when a running waveform cannot be cancelled.
