@@ -340,6 +340,21 @@ Flash misses cost 1.75 × less, against the 2 × of the data width; the command,
 shrink by the same factor `[inference]`. Hot code, IRAM and PSRAM lines are unchanged. The E-Ink 4's `.rodata`
 stream (27.2 MB/s, QIO, 32 B lines) is now slightly behind the Plus.
 
+Cross-core interference (§4.9, §5) again in QIO (`bench mem chase code` with each hog, all `bad=0`); DIO → QIO:
+
+| Core 1 line | none | psram hog | rodata hog | code hog |
+|---|---|---|---|---|
+| chase PSRAM 1 MB (cycles per miss) | 136 → 136 | 241 → 241 | 550 → **410** | 493 → **415** |
+| chase_rmw PSRAM 1 MB | 214 → 214 | 325 → 325 | 650 → 499 | 623 → 480 |
+| read PSRAM 1 MB (MB/s) | 118 → 118 | 86.7 → 86.3 | 20.3 → **32.1** | 29.5 → **29.3** |
+| write PSRAM 1 MB (MB/s) | 103 → 103 | 66.0 → 66.0 | 18.6 → 32.1 | 25.3 → 29.0 |
+| hog's own rate on core 0 | | 76 MB/s | 16 → 29 MB/s swept | 0.23 → 0.41 calls/ms |
+
+- A flash hog still costs core 1's PSRAM misses ≈ 3 × (136 → 410–415 cycles, from ≈ 3.6–4 ×), while the hog itself
+  moves about 1.8 × more flash traffic. The added time per PSRAM miss fell from ≈ 360–410 to ≈ 275 cycles.
+- A PSRAM stream on core 1 still drops to ≈ 29–32 MB/s while core 0 streams flash: QIO does not remove the risk to
+  the panel engine (§5), it only shortens it. The PSRAM-against-PSRAM line is unchanged.
+
 How it was settled:
 - JEDEC `85 2018` (Puya, 128 Mbit by the size byte) `[measured, esptool flash-id]`. The S31 has no in-package
   flash; the board routes WP#/HOLD# to it, since quad reads work.
