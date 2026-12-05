@@ -14,16 +14,20 @@
 #include "ioexp_port.h"
 #include "kiban/charger.h"
 #include "kiban/ioexp.h"
+#include "kiban/sdcard.h"
 #include "pins.h"
 
 static const char *TAG = "kiban.power";
 
 esp_err_t kiban_power_quiesce(void) { return ESP_OK; }   // amp and touch sleep are not ours yet (§3)
 
-// Motor off and the panel rails forced off (the caller may not own the panel: forcing is the abort path,
-// design/004 §4.4). Returns the first error; every step runs.
+// SD card unmounted (as on the E-Ink 4; the caller closes its own files first), motor off and the panel rails forced
+// off (the caller may not own the panel: forcing is the abort path, design/004 §4.4). Returns the first error of
+// the rails / motor steps (an unmount error is only logged); every step runs.
 esp_err_t kiban_power_prepare(void)
 {
+    const esp_err_t sd = kiban_sd_unmount();
+    if (sd != ESP_OK) ESP_LOGW(TAG, "prepare: SD unmount %s", esp_err_to_name(sd));
     gpio_set_level(PLUS_PIN_XOE, 0);
     uint8_t out0;
     esp_err_t err = plus_pwr_force_off(&out0);

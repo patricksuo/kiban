@@ -125,7 +125,7 @@ which include `kiban/epd.h` without `sdkconfig.h`, building.
 | `panel.h` | no (004 §5.0) | yes | 004 |
 | `epd.h` | yes | no | |
 | `power.h` | as today | light sleep; `kiban_power_usb_poll()` from the charger's VBUS bit; `kiban_power_prepare()` stops the motor only; no deep sleep, no power-off (§4.5) | |
-| `sdcard.h` | 1-bit | later | SDMMC slot 0, 4-bit: CLK 24, CMD 25, D0–D3 20–23 `[source]` |
+| `sdcard.h` | 1-bit | yes (since 2026-12-05, §8); raw access (USB drive mode) not yet | SDMMC slot 0 through the IOMUX, 4-bit: CLK 24, CMD 25, D0–D3 20–23 `[source]` (= the S31's slot-0 IOMUX pins); internal pull-ups; no power-enable, card-detect or LDO line |
 | `audio.h` | BT module | later | same scheme `[source]`: I²S BCLK 42 / WS 43 / DOUT 44 / DIN 45, AT UART TX 39 / RX 38, amp enable P04, amp and BT on rail P14 |
 | `kiban_usb` | as today | later (stub) | the vendor runs the USB SD reader on the S31's high-speed UTMI port, switched by GPIO36 `[source]`; needs `sdcard.h` first |
 | front light (new) | — | later | GPIO6 cool, GPIO7 warm, vendor caps duty at 10 % `[source]` |
@@ -303,4 +303,9 @@ manabu stays an E-Ink 4 build.
     fixed by the E-Ink 4's D+ pull-up override while VBUS is absent, polled once a second. The VBUS bit (CX25601N
     0x1F bit 7) reads as on the E-Ink 4: 0x00 with USB, set without. A whole-chip watchdog reset also brings USB
     back.
+- SD card on the Plus (`src/board/eink4plus/sdcard.c`): SDMMC slot 0, 4-bit, internal pull-ups, FAT mount, never
+  formats, transfers bounced through a 4 KiB internal-RAM buffer (the vendor keeps the SDMMC DMA off PSRAM on the
+  S31) — facts from the vendor's `SdCardManager.cc` and IDF's S31 slot table. No rail is switched: the card needs none
+  beyond what board init leaves on. `kiban_power_prepare()` unmounts it before a power-off. Raw access for USB drive
+  mode returns `ESP_ERR_NOT_SUPPORTED` until that round.
 

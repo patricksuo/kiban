@@ -28,7 +28,7 @@ esp_err_t kiban_power_quiesce(void);
 
 // Close everything kiban owns before sleep / power-off: audio (amp off, I2S/UART released), panel to deep
 // sleep if initialised, touch to sleep, SD card unmounted, motor off. The caller closes its own files first.
-// Plus: motor off only.
+// Plus: SD card unmounted, motor off, panel rails forced off.
 esp_err_t kiban_power_prepare(void);
 
 // Light sleep: RAM and peripherals keep state; returns the wake cause. USB-Serial/JTAG may drop.

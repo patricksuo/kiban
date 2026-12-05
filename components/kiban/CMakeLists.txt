@@ -25,7 +25,8 @@ if(NOT CMAKE_BUILD_EARLY_EXPANSION)
                   "src/panel/panel.c")
         list(APPEND srcs "src/board/eink4plus/board.c" "src/board/eink4plus/touch.c"
                          "src/board/eink4plus/haptic.c" "src/board/eink4plus/power.c"
-                         "src/board/eink4plus/keys_hw.c" "src/board/eink4plus/stubs.c" ${panel})
+                         "src/board/eink4plus/keys_hw.c" "src/board/eink4plus/stubs.c"
+                         "src/board/eink4plus/sdcard.c" ${panel})
     else()
         message(FATAL_ERROR "kiban: no board selected (CONFIG_KIBAN_BOARD_*)")
     endif()
