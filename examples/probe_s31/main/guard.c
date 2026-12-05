@@ -22,6 +22,7 @@
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "hal/wdt_hal.h"
 #include "kiban/board.h"
 #include "kiban/haptic.h"
 #include "kiban/ioexp.h"
@@ -83,6 +84,21 @@ void guard_note_poweroff(void) { s_rec.poweroffs++; }
 static atomic_int s_busy;
 void guard_busy(bool on) { atomic_fetch_add(&s_busy, on ? 1 : -1); }
 
+// Whole-chip reset by the RTC watchdog, digital and RTC domains, like esptool's --after watchdog-reset: the stock app
+// misbehaved (garbled screen, no touch) after a software restart (esp_restart) from this app, and came up fine after
+// a USB or watchdog reset. Does not return.
+static void full_reset(void)
+{
+    wdt_hal_context_t w;
+    wdt_hal_init(&w, WDT_RWDT, 0, false);
+    const uint32_t ticks = 20000;   // RTC slow clock ticks: well under a second on any slow clock source
+    wdt_hal_write_protect_disable(&w);
+    wdt_hal_config_stage(&w, WDT_STAGE0, ticks, WDT_STAGE_ACTION_RESET_RTC);
+    wdt_hal_enable(&w);
+    wdt_hal_write_protect_enable(&w);
+    for (;;) {}
+}
+
 static void buzz(int n, int ms)
 {
     for (int i = 0; i < n; i++) {
@@ -140,7 +156,7 @@ static void guard_task(void *arg)
                 // GPIO61 is the BOOT strap: a reset while TOP is held would enter ROM download mode.
                 while (gpio_get_level(TOP_GPIO) == 0) vTaskDelay(pdMS_TO_TICKS(20));
                 vTaskDelay(pdMS_TO_TICKS(100));
-                esp_restart();
+                full_reset();
             }
         } else {
             combo_at = 0;
