@@ -29,6 +29,17 @@ esp_err_t kiban_keys_init(const kiban_keys_cfg_t *cfg)
     return ESP_OK;
 }
 
+// The touch report read by the last poll (cover keys on): products reuse it instead of reading the controller a
+// second time per poll (one transfer less on the shared I2C bus, design/005 §8).
+static kiban_touch_point_t s_touch;
+static bool s_touch_ok;
+
+bool kiban_keys_last_touch(kiban_touch_point_t *p)
+{
+    if (p) *p = s_touch;
+    return s_cfg.cover_keys && s_touch_ok;
+}
+
 static void sample(bool raw[KIBAN_KEY_COUNT])
 {
     bool prev[KIBAN_KEY_COUNT];
@@ -39,7 +50,9 @@ static void sample(bool raw[KIBAN_KEY_COUNT])
     kiban_keys_hw_sample(raw, prev);
     if (s_cfg.cover_keys) {
         kiban_touch_point_t p;
-        if (kiban_touch_read(&p) == ESP_OK && p.fingers) {   // NACK while untouched = no key
+        s_touch_ok = kiban_touch_read(&p) == ESP_OK;
+        s_touch = s_touch_ok ? p : (kiban_touch_point_t){0};
+        if (s_touch_ok && p.fingers) {   // NACK while untouched = no key
             switch (kiban_touch_cover_key(p.x, p.y)) {
             case KIBAN_COVER_LEFT: raw[KIBAN_KEY_COVER_LEFT] = true; break;
             case KIBAN_COVER_MIDDLE: raw[KIBAN_KEY_COVER_MIDDLE] = true; break;

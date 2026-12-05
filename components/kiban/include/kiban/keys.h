@@ -10,6 +10,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include "esp_err.h"
+#include "kiban/touch.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -49,6 +50,10 @@ esp_err_t kiban_keys_init(const kiban_keys_cfg_t *cfg);
 size_t kiban_keys_poll(int64_t now_us, kiban_key_event_t *ev, size_t max);
 // Current debounced state of one key.
 bool kiban_keys_down(kiban_key_t key);
+
+// The touch report the last kiban_keys_poll() read for the cover keys (cfg.cover_keys): true if that read
+// succeeded. Lets a product handle on-screen touch from the same transfer instead of reading the controller again.
+bool kiban_keys_last_touch(kiban_touch_point_t *p);
 
 #ifdef __cplusplus
 }
