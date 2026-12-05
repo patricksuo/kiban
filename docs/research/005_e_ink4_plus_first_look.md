@@ -52,7 +52,7 @@ buffers must be budgeted against it.
 
 1. Make ROM download mode by keys from a powered-off device repeatable (see "Bootloader and recovery").
 2. Port `examples/probe` to `esp32s31` (ESP-IDF 6.1.1): I²C scan, TCA9555, charger, gauge, RTC, touch.
-3. Parallel panel: S1–S8 passed (first light, geometry, modes and region, gray calibration, abort and recovery); S9 soak next (design/004 §7).
+3. Parallel panel: S1–S9 passed (first light, geometry, modes and region, gray calibration, abort and recovery, soak; design/004 §7); no panel API yet.
 
 ## Probe on the device [measured, `examples/probe_s31`, 2026-12-04]
 
