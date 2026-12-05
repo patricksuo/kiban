@@ -106,6 +106,10 @@ esp_err_t kiban_panel_set_mono_threshold(uint8_t level);
 esp_err_t kiban_panel_submit(const uint8_t *fb, size_t stride, kiban_rect_t region, kiban_panel_mode_t mode,
                              uint32_t timeout_ms);
 
+// True while kiban_panel_submit() runs (any task may ask). Products keep other I2C traffic off the bus meanwhile
+// (design/005 §8: a quiet window; the panel checks PWR_GOOD over I2C every 11.8 ms phase).
+bool kiban_panel_busy(void);
+
 // Statistics of the last submit.
 kiban_panel_stats_t kiban_panel_last_stats(void);
 

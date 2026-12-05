@@ -4,6 +4,7 @@
 // Recovery is S8's: 2 x (15 black, 15 white) push frames, then GC16 white -> white.
 #include "kiban/panel.h"
 
+#include <stdatomic.h>
 #include <string.h>
 
 #include "driver/gpio.h"
@@ -17,6 +18,7 @@
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "hal/lcd_periph.h"
+#include "ioexp_port.h"
 #include "kiban/board.h"
 
 #include "plus_bus.h"
@@ -92,12 +94,15 @@ static bool pg_check(void *arg)
 
 static bool rails_off(void)
 {
-    plus_tca_snap_t t;
-    if (plus_tca_snapshot(&t) != ESP_OK || (t.out0 & PLUS_TCA_CTRL_MASK)) return false;
-    return i2c_master_probe(kiban_board_i2c(), PLUS_I2C_TPS, 20) != ESP_OK;
+    bool asleep = false;   // P00..P02 low and P07 high: TCA reads only (no I2C probe of the TPS, i2c_dev.h)
+    return plus_tps_asleep(&asleep) == ESP_OK && asleep;
 }
 
 static uint16_t ms(int64_t us) { return us < 0 ? 0 : us / 1000 > 0xFFFF ? 0xFFFF : (uint16_t)(us / 1000); }
+
+static atomic_bool s_busy;   // kiban_panel_busy(): a submit is in progress
+
+bool kiban_panel_busy(void) { return atomic_load(&s_busy); }
 
 // Phase timing summed over the runs of one submit (kiban_panel_stats_t's means); reset at each submit.
 static struct {
@@ -128,6 +133,7 @@ static void timing_add(kiban_panel_stats_t *o, const plus_engine_stats_t *st)
 static esp_err_t run_one(const plus_wf_t *wf, uint16_t y0, uint16_t y1, uint16_t col0, uint16_t col1,
                          uint32_t timeout_ms, kiban_panel_stats_t *o)
 {
+    const int64_t tm0 = esp_timer_get_time();
     if (!rails_off()) {
         uint8_t out0;
         plus_pwr_force_off(&out0);
@@ -145,6 +151,7 @@ static esp_err_t run_one(const plus_wf_t *wf, uint16_t y0, uint16_t y1, uint16_t
     } else {
         ESP_LOGW(TAG, "thermistor not read");
     }
+    const int64_t tm1 = esp_timer_get_time();
 
     // The guard never cuts a refresh short of its own length (+ 1 s, as in S4-S9).
     uint32_t own_ms = (uint32_t)((wf->phases + 1) * (uint64_t)s.cfg.period_us / 1000) + 1000;
@@ -158,6 +165,10 @@ static esp_err_t run_one(const plus_wf_t *wf, uint16_t y0, uint16_t y1, uint16_t
         ESP_LOGE(TAG, "power-up failed at step %d: %s", up.failed_step, esp_err_to_name(err));
         return err;
     }
+    // Markers (design/005 §8): rails check + standby + thermistor, then the power-up, in ms from the run's start.
+    ESP_LOGI(TAG, "run %s: standby+temp done %lld ms, PWRUP->PG %lu us, powered %lld ms", wf->name,
+             (long long)((tm1 - tm0) / 1000), (unsigned long)up.pg_pin_us,
+             (long long)((esp_timer_get_time() - tm0) / 1000));
 
     // Step 9 (design/004 §4.2): XSTL to the LCD DE output (idle high), XOE high, MODE high.
     gpio_set_level(PLUS_PIN_XSTL, 1);
@@ -364,6 +375,13 @@ esp_err_t kiban_panel_submit(const uint8_t *fb, size_t stride, kiban_rect_t r, k
     kiban_panel_stats_t o = {.mode = mode, .temp_c = 25};
     s_acc = (typeof(s_acc)){0};
     esp_err_t err = ESP_OK;
+    atomic_store(&s_busy, true);
+    // Diagnostics (design/005 §8): the expander's real outputs against kiban's shadow, once per submit; compared
+    // only, never written back.
+    uint16_t real = 0, shadow = 0;
+    esp_err_t ce = kiban_ioexp_shadow_check(&real, &shadow);
+    if (ce == ESP_ERR_INVALID_STATE) ESP_LOGE(TAG, "expander outputs 0x%04x differ from kiban's 0x%04x", real, shadow);
+    else if (ce != ESP_OK) ESP_LOGW(TAG, "expander check read failed: %s", esp_err_to_name(ce));
 
     if (!s.glass_valid) {
         // Unknown glass (after init or an abort): S8's recovery, then the whole frame with CLEAN.
@@ -391,6 +409,7 @@ out:
     if (err != ESP_OK) s.glass_valid = false;
     o.err = err;
     s.last = o;
+    atomic_store(&s_busy, false);
     return err;
 }
 
