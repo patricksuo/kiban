@@ -25,7 +25,7 @@ the E-Ink 4's stock one (design/003 §2) and the vendor's `partitions/16m.csv` `
 | otadata | data / ota | 0xd000 | 8K | 1 sector used |
 | phy_init | data / phy | 0xf000 | 4K | erased |
 | model | data / spiffs | 0x10000 | 400K | erased |
-| ota_0 | app / ota_0 | 0x80000 | 5M | stock app 2.0.79, image 0x4F9434 B |
+| ota_0 | app / ota_0 | 0x80000 | 5M | stock app 2.0.79: segments end at 0x4F9434, the flashed image (checksum padding + SHA-256) at 0x4F9460 |
 | ota_1 | app / ota_1 | 0x580000 | 5M | erased (our test apps since) |
 | resources | data / spiffs | 0xa80000 | 400K | 296 KiB |
 | font_data | data / 0x40 | 0xae4000 | 5M | 4,868 KiB |
@@ -72,7 +72,7 @@ The table is byte-for-byte the same. The differences are around it:
 | `vendor_nvs` | 16 KiB | the stock NVS, never opened | — |
 | `nvs` | 192 KiB | bunko settings (same label as on the E-Ink 4) | as the E-Ink 4 |
 | `ota_0` / `ota_1` | 4,608 KiB | bunko, ≈ 2.31 MB without embedded packs `[measured: build-plus 2026-12-05, packs subtracted]` | ≈ 2× |
-| `assets_a` / `assets_b` | 3,424 KiB: 4 KiB slot record + 3,420 KiB image (design/003 §6.1) | today's 24 + 32 px 2-bit packs: 2,130 KiB. The Plus sizes (bunko 021 D6, 30 + 40 px, 2-bit): ≈ 3,328 KiB `[inference: glyph area ∝ size², 975,860 B × (30/24)² + 1,205,336 B × (40/32)²]` | ≈ 90 KiB with the Plus sizes. 4-bit packs (≈ 2×) do not fit (§7 Q3) |
+| `assets_a` / `assets_b` | 3,424 KiB: 4 KiB slot record + 3,420 KiB image (design/003 §6.1) | today's 24 + 32 px 2-bit packs: 2,130 KiB. The Plus sizes (bunko 021 D6, 30 + 40 px, 2-bit): ≈ 3,328 KiB `[inference: glyph area ∝ size², 975,860 B × (30/24)² + 1,205,336 B × (40/32)²]` | ≈ 92 KiB (2.7 %) for the Plus sizes, **before** the asset image's own file alignment and its licence file (not measured): a small change in compression can exceed the slot. 4-bit packs (≈ 2×) do not fit (§7 Q3) |
 | `coredump` | 64 KiB | bunko's crash dump | — |
 
 ## 4. Escape and recovery without the stock app
@@ -84,95 +84,141 @@ The table is byte-for-byte the same. The differences are around it:
   - If the other slot is empty or not a valid image, `esp_ota_set_boot_partition()` refuses it. The guard gives its
     failure buzz (five short) and nothing changes. Recovery is then over USB.
 - **USB.**
-  - While bunko runs, esptool reaches the ROM over USB-Serial/JTAG. bunko handles a cable plugged in after a battery
-    boot (`kiban_power_usb_poll()`, design/005 §8).
-  - If bunko is not running: hold POWER 15 s (forced off), plug USB, press POWER 3 s. Our bootloader is then
-    reachable over USB as long as it is intact.
-- **Back to the stock firmware** means writing the backup (§6, full rollback); no key does it. After the switch the
-  stock app, its `resources` and its `font_data` are no longer on the device.
+  - While bunko runs, esptool resets the S31 into its ROM download mode over USB-Serial/JTAG. bunko handles a cable
+    plugged in after a battery boot (`kiban_power_usb_poll()`, design/005 §8).
+  - If bunko is not running: hold POWER 15 s (forced off), plug USB, press POWER 3 s.
+  - **Unverified on this board:** reaching the ROM over USB while our bootloader is in a reset loop (no valid app,
+    or a damaged table). It resets the chip every few milliseconds. Whether the Mac keeps the USB device long enough
+    for esptool to catch the ROM is not known, and ROM download by keys from power-off is not repeatable
+    (research/005). The runbook (§6) is ordered so that this state lasts only one 4 KiB write.
+- **Back to the stock firmware** means writing the backup (§6.4); no key does it. After the switch the stock app, its
+  `resources` and its `font_data` are no longer on the device.
 
-## 5. What bunko does on the Plus after the switch
+## 5. What bunko changes for v2 on the Plus
 
-- Settings in the product `nvs`, as on the E-Ink 4. The stage-1 RAM-only path goes away.
-- UI packs read from `assets_a/b`, as on the E-Ink 4. No packs embedded in the app.
-- A/B app updates and A/B pack updates, as on the E-Ink 4; stage 1's refusal of updates goes away. The app confirms
-  itself as on the E-Ink 4. Without bootloader rollback an unconfirmed slot is not abandoned automatically (§3.1,
-  §7 Q1).
-- The guard escape points at the other bunko slot (§4).
-- The Plus build uses `partitions/kiban_16mb_v2.csv`, as the E-Ink 4 build already does.
+Before the switch (bunko, checked by its own build and host tests):
+
+- **Partition file:** `sdkconfig.defaults.plus` names `partitions/kiban_16mb_v2.csv`. Delete and regenerate
+  `sdkconfig.plus`, so that the new default is taken.
+- **Settings:** the product `nvs`, as on the E-Ink 4; the stage-1 RAM-only path goes away. `bk_settings.c` checks
+  key positions against 479 / 799 (the E-Ink 4's screen) and rejects the Plus's larger values once saving works. Its
+  bounds come from the board's size.
+- **UI packs:** read from `assets_a/b`, as on the E-Ink 4. The embedded `.bkf` lines in `bk_ui/CMakeLists.txt` go;
+  the same `esp32s31` block also adds `esp_hal_wdt esp_driver_gpio` for `guard_plus.c`, and that line stays.
+- **Escape:** `guard_plus.c` selects bunko's other slot (§4) instead of `ota_0`.
+- **Updates stay refused on the Plus until all of these hold** (stage 1's refusal in `bk_ota_job.c` and `dbg_ota.c`
+  stays until then):
+  1. `BK_OTA_BOARD` is per board. Today it is `"metalio-eink4"` for both (`bk_ota.h:11`). On the Plus the E-Ink 4's
+     catalog entry would pass the signature check and erase `ota_1` before `esp_ota_end()` rejects the S3 image,
+     destroying the other slot.
+  2. Rollback on both sides (§7 Q1): our bootloader and bunko's Plus build (`CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y`
+     in `sdkconfig.defaults.plus`; with it off in the app, `esp_ota_set_boot_partition()` marks the slot
+     `UNDEFINED`, never `NEW`, and the bootloader never makes it pending).
+  3. Without rollback, `bk_ota/try` would never be cleared: `bk_ota_confirm()` returns early when the slot is not
+     pending (`bk_ota_boot.c`). A later VOL− + TOP to the older slot would then show a false "update rolled back".
+     This needs either Q1 done, or `bk_ota_boot_check()` clearing `try` when it equals the running version.
+- **Asset slot image:** built by `tools/assets/build_assets.py` with `--ver` ≥ bunko's `firmware/UI_MIN` (its default 1 matches
+  today's `UI_MIN = 1`). An image below `UI_MIN` still loads, but no later firmware update would confirm. Its printed
+  flash hint carries `--chip esp32s3`; for the Plus use the commands in §6, not that hint.
+- `scr_update.c` restarts with `esp_restart()` after an update. bunko to bunko is expected to work, unlike a software
+  restart into the stock app; to verify in check 7 of §6.3.
 
 ## 6. Switching a device to v2 (one-time, over USB)
 
-**Preconditions, in this order:**
+Port `/dev/cu.usbmodem1101`; IDF 6.1 environment (`esptool` 5.x). Never `--baud 921600`, never `idf.py flash`. The
+first command enters the ROM through USB-Serial/JTAG (its default `--before`). Every later command uses
+`--before no-reset` and finds the flasher stub still running. Every write, erase and read uses `--after no-reset`,
+so nothing boots until all checks pass. Files live in one session directory `S`; `B` = the bunko v2 build directory;
+`V` = `ebook/vendor/metalio-plus-stock`.
 
-1. USB attached; bunko stage 1 running.
-2. The backup's SHA-256 equals `SHA256SUMS`.
-3. **Fresh reads, nothing written.** Read `0x8000` (one sector; it must equal `pt.bin`) and the stock NVS at `0x9000`
-   (16 KiB). Keep both in the session directory with their SHA-256. The stock app may have rewritten its NVS since
-   2026-12-04 (any run can), so **the fresh read is the stock NVS to preserve**, not the backup's copy.
-4. bunko is built for v2 on the Plus, and its `partition-table.bin` decodes to §3. The asset slot image is built as
-   for the E-Ink 4: a slot record with `seq` 1, then the pack image.
+Short forms below:
 
-**Writes, in one esptool session with `--after watchdog-reset`:**
+- `E0` = `esptool --port /dev/cu.usbmodem1101 --after no-reset` (the first command only);
+- `E` = `esptool --port /dev/cu.usbmodem1101 --before no-reset --after no-reset`.
 
-| Address | Written | Why |
+### 6.1 Preconditions
+
+1. USB attached; bunko stage 1 running; the user present.
+2. `shasum -a 256 $V/full-16MB-20261204.bin` equals `SHA256SUMS`.
+3. bunko built for v2 on the Plus (§5). `$B/partition_table/partition-table.bin` (3,072 B) decodes to §3. The asset
+   slot image `$S/assets_slot.bin` (record `seq` 1, `--ver` ≥ `UI_MIN`) is built.
+4. **Fresh reads; nothing written:**
+   ```
+   E0 read-flash 0x8000   0xc00    $S/pre_pt.bin        # must equal pt.bin (3,072 B)
+   E  read-flash 0x8c00   0x400    $S/pre_pt_tail.bin   # must be all 0xFF
+   E  read-flash 0x9000   0x4000   $S/pre_nvs.bin       # the stock NVS to preserve
+   E  read-flash 0xd000   0x2000   $S/pre_otadata.bin
+   E  read-flash 0x10000  0x30000  $S/pre_nvs_area.bin  # the product nvs to be (old "model" area)
+   E  read-flash 0xff0000 0x10000  $S/pre_coredump.bin
+   ```
+   - Keep every file with its SHA-256.
+   - The stock app may have rewritten its NVS since 2026-12-04 (any run can). **`pre_nvs.bin` is the stock NVS to
+     preserve**, not the backup's copy.
+   - `pre_nvs_area.bin` and `pre_coredump.bin` are checked fresh, because the stock app ran after the backup was
+     taken. If either is not all 0xFF, add `E erase-region 0x10000 0x30000` or `E erase-region 0xff0000 0x10000`
+     to step 3 of §6.2.
+
+### 6.2 Writes, in this order
+
+Order rule: at every moment either the old table finds a valid app, or the new one does.
+
+| Step | Commands | If power or USB is lost here |
 |---|---|---|
-| `0x8000` | the v2 table | |
-| `0xd000` | 8 KiB `otadata` **erased** | its entries point at slots by index. Blank is the state a bootloader handles from new (design/003 §6.2) |
-| `0x40000` | bunko | `ota_0` |
-| `0x4c0000` | first sector erased | `ota_1` now begins inside the old stock app; this leaves no stray image header |
-| `0x940000` | asset slot A: record (`seq` 1) + image | |
-| `0xc98000` | first sector erased | `assets_b` holds no record |
+| 1. bunko into the future `ota_0`; future `ota_1`'s header gone | `E write-flash 0x40000 $B/bunko.bin`<br>`E erase-region 0x4c0000 0x1000`<br>`E verify-flash 0x40000 $B/bunko.bin` | The old table and `otadata` are untouched and select the stock layout's `ota_1` (`0x580000`), where stage-1 bunko stays intact: everything written lies below `0x580000`. The stock app at `0x80000` is already damaged, but it is not selected. Repeat step 1 |
+| 2. table and `otadata` | `E write-flash 0x8000 $B/partition_table/partition-table.bin`<br>`E erase-region 0xd000 0x2000`<br>`E verify-flash 0x8000 $B/partition_table/partition-table.bin`<br>`E read-flash 0xd000 0x2000 $S/post_otadata.bin` (must be all 0xFF) | **During the 4 KiB table write only:** a torn table → no valid table → bootloader reset loop (§4, unverified recovery). After the table and before the erase: the old `otadata` selects index 1, i.e. the new `ota_1`. Its header is erased, so the bootloader walks back to index 0 and boots v2 bunko (no-fonts screen) `[source]` `bootloader_utility.c:590-600`. After the erase: blank `otadata` → `ota_0` |
+| 3. asset slots | `E write-flash 0x940000 $S/assets_slot.bin`<br>`E erase-region 0xc98000 0x1000`<br>`E verify-flash 0x940000 $S/assets_slot.bin` | v2 bunko boots throughout. A torn slot write leaves a record with a partial image; bunko's per-file checks reject it and it shows its no-fonts screen. Repeat step 3 |
+| 4. the stock NVS untouched | `E read-flash 0x9000 0x4000 $S/post_nvs.bin` (must equal `pre_nvs.bin`) | — |
+| 5. boot | `esptool --port /dev/cu.usbmodem1101 --before no-reset --after watchdog-reset verify-flash 0x8000 $B/partition_table/partition-table.bin` | — |
 
-Not written:
+Not written at all: the bootloader (`0x2000`), `vendor_nvs` (`0x9000`), `phy_init`, and `nvs` and `coredump` unless
+§6.1 found them not blank.
 
-- the bootloader (`0x2000`);
-- `vendor_nvs` (`0x9000`);
-- `nvs` (`0x10000`–`0x3ffff`, the old `model` area, already erased in the backup);
-- `coredump` (already erased in the backup).
+Any failure inside a step: repeat the step. A failure that persists means the full rollback (§6.4).
 
-From the bunko write at `0x40000` on, the old stock app (from `0x80000`) is partly overwritten. Only the full rollback
-brings it back.
+### 6.3 Checks after the boot, in this order
 
-**Read back before the first boot:**
-
-- `0x8000` against the built table;
-- the hashes of the bunko and asset ranges;
-- `0xd000` blank;
-- `0x9000` against the fresh read.
-
-| Failure | What to do |
-|---|---|
-| A write or a read-back fails | Repeat that write. If it still fails: full rollback |
-| bunko does not boot | Our bootloader is still reachable over USB. Read the boot log; rewrite bunko or the table |
-| bunko boots, but the packs are missing | Rewrite asset slot A. bunko's no-fonts screen shows meanwhile (its fallback font in the app) |
-| Anything else, or the user wants the stock firmware back | Full rollback |
-
-**Full rollback** (back to the stock firmware, keeping our bootloader):
-
-1. Write the backup's bytes `0x8000`–`0xFFFFFF` at `0x8000`.
-2. Write the **fresh NVS read** (precondition 3) at `0x9000`.
-3. `otadata` now comes from the backup, so it selects the stock `ota_0`.
-
-The bootloader stays ours, since the stock app is verified under it (research/005). The stock 24 KiB DIO bootloader
-in the backup is written only if ours ever fails.
-
-**Checks after the switch, in this order:**
-
-1. Running from `ota_0`.
-2. The product `nvs` initialises. It was erased flash, so there is no first-use erase. Write a key, reboot, read it
-   back.
-3. Asset slot A is chosen.
-4. `vendor_nvs` (`0x9000`) equals the fresh read.
+1. Running from `ota_0`; `otadata` now holds `seq` 1 for `ota_0` (written by the bootloader on its first boot from
+   blank, `bootloader_utility.c:487-498`).
+2. The product `nvs` initialises without a first-use erase; a key written, rebooted, read back.
+3. Asset slot A chosen.
+4. `vendor_nvs` (`0x9000`) equals `pre_nvs.bin` (read again over USB).
 5. Escape with `ota_1` empty: VOL− + TOP is refused (five short buzzes) and bunko stays.
-6. One app update to `ota_1`, confirmed, then back to `ota_0`. VOL− + TOP now boots the other slot.
-7. One asset update to slot B (`seq` 2); slot B is chosen over A.
+6. bunko's `ota` console: a second bunko build to `ota_1`, selected and booted, then back to `ota_0`. VOL− + TOP now
+   boots the other slot. The image is *confirmed* (pending → valid) only once §7 Q1 is done; before that it
+   boots as an undefined-state slot.
+7. One asset update to slot B (`seq` 2); slot B is chosen over A. bunko's `esp_restart()` after an update brings
+   bunko back.
+
+### 6.4 Full rollback (back to the stock firmware, our bootloader kept)
+
+There is a no-valid-app window here that cannot be avoided: the stock app's slot (`0x80000`) overlaps v2's `ota_0`
+and `ota_1`. It lasts while the stock app is written. The order keeps the stock table and `otadata` for last, so a
+lost connection leaves v2's table, and only the stock app has to be written again.
+
+```
+dd if=$V/full-16MB-20261204.bin of=$S/bk_10000.bin bs=4096 skip=16             # 0x10000 .. end
+dd if=$V/full-16MB-20261204.bin of=$S/bk_otadata.bin bs=4096 skip=13 count=2   # 0xd000, 8 KiB
+E0 write-flash 0x10000 $S/bk_10000.bin
+E  verify-flash 0x10000 $S/bk_10000.bin
+E  write-flash 0xd000 $S/bk_otadata.bin        # the backup's otadata: ota_0, seq 1, valid
+E  write-flash 0x8000 $V/pt.bin                # the stock table, last
+E  verify-flash 0xd000 $S/bk_otadata.bin
+E  verify-flash 0x8000 $V/pt.bin
+E  read-flash 0x9000 0x4000 $S/rb_nvs.bin      # compare with pre_nvs.bin
+#  only if it differs:  E write-flash 0x9000 $S/pre_nvs.bin ; E verify-flash 0x9000 $S/pre_nvs.bin
+esptool --port /dev/cu.usbmodem1101 --before no-reset --after watchdog-reset verify-flash 0x8000 $V/pt.bin
+```
+
+- `0x9000`–`0xCFFF` (the stock NVS) is not written unless its read-back differs from `pre_nvs.bin`.
+- The bootloader stays ours: the stock app is verified under it (research/005). The stock 24 KiB DIO bootloader in
+  the backup is written only if ours ever fails.
+- The backup's `0x10000` onwards includes its erased `ota_1`: stage-1 bunko is gone after a rollback.
 
 ## 7. To decide
 
 | # | Question | Default |
 |---|---|---|
-| Q1 | App rollback on the Plus: our bootloader has none, so an update that boots and crashes stays selected (the guard's escape still works if its task runs) | Rebuild our bootloader with `CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y` (as the E-Ink 4's has it), as its own step **before the first update on the Plus**: write `0x2000`, read it back, run design/003 §5 Q1's test. Rollback file: `ourbl_qio_0x2000.bin` |
-| Q2 | When to switch | After bunko is built for v2 on the Plus (packs out of the app, settings in `nvs`, guard → other slot), the runbook (§6) has been reviewed, and with the user present |
-| Q3 | 4-bit UI packs on the Plus (bunko 021 D3, later) do not fit a 3,424 KiB slot | Decide when they exist: a Plus-specific split (smaller app slots, larger asset slots) as a Plus v3, with its own switch |
+| Q1 | App rollback on the Plus: our bootloader has none, so an update that boots and crashes stays selected. The guard's escape still works if its task runs | Rebuild our bootloader with rollback, as its own step **before the first update on the Plus**, together with bunko's `CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y` (§5). Bootloader Kconfig: `CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y`, `CONFIG_BOOTLOADER_REGION_PROTECTION_ENABLE=n` (without it the stock app faults on core 0 if ever restored, research/005), QIO, 80 MHz, 16 MB, `CONFIG_BOOTLOADER_APP_ANTI_ROLLBACK=n`, image ≤ `0x6000` B (today's is 21,536 B). Risk: `0x2000`–`0x7FFF` is the only bootloader (no recovery bootloader sector: eFuse `RECOVERY_BOOTLOADER_FLASH_SECTOR` = 0), and key-entered ROM download is not repeatable. A torn write or a bad build leaves only the unverified USB path of §4. So: written with `--after no-reset`, verified, then booted. Rollback file: `ourbl_qio_0x2000.bin`. Making key-entered download repeatable first lowers the risk (research/005 "Next" 1) |
+| Q2 | When to switch | After bunko's §5 changes for v2 (packs out of the app, settings in `nvs`, guard → other slot; updates still refused), with the runbook (§6) reviewed and the user present |
+| Q3 | Asset slots for larger packs: the 2-bit Plus sizes leave ≈ 92 KiB (2.7 %) before padding and the licence file; 4-bit packs do not fit | Measure the real 30/40 px pack image before building it into a slot. If it does not fit, or for 4-bit packs, a Plus-specific split (smaller app slots, larger asset slots) as a Plus v3, with its own switch |
 | Q4 | Does the full rollback keep our bootloader? | Yes (the stock app is verified under it); the stock bootloader only if ours fails |
