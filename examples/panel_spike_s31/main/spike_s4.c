@@ -17,6 +17,10 @@
 // A/B five more times (no waits between); a box in the middle updated with a region: GC16 -> checkerboard, GL16 ->
 // gray 7, DU -> back to the page (no waits between); the page stays; GC16 -> white. Each scan is checked against
 // (phases + 1) x T within 10 % (s6_pattern.h for the pictures).
+//
+// S7 calibration (`s7`, same options, 5 waits): recovery; the card (s7_card.h) by CLEAN from white, by GRAY from
+// white (after CLEAN to white), by GRAY from flat gray 7 (after CLEAN to gray 7), each staying for photos; GC16 ->
+// white. `s7ramp m0 .. m15 [dry ...]`: recovery, GL16 white -> ramp through the map, look, GC16 -> white.
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -39,6 +43,7 @@
 #include "plus_waveforms.h"
 #include "s5_pattern.h"
 #include "s6_pattern.h"
+#include "s7_card.h"
 #include "spike_s3.h"
 
 #define LINES 684
@@ -315,6 +320,11 @@ static const char S6_QUESTIONS[] =
     "===  Q3 Box: did anything OUTSIDE the box flash or change during the three box updates? Is the page whole again\n"
     "===     at the end (bars continuous across where the box was)?\n";
 
+static const char S7_PHOTO_NOTE[] =
+    "=== Photograph the card now: phone, no flash, upright (touch keys at the bottom), the whole screen in the frame\n"
+    "=== and square on, even light without glare on the glass, exposure and focus locked (long-press on the screen\n"
+    "=== in the iPhone camera). 3 shots. Then press volume +.\n";
+
 static const char S5_QUESTIONS[] =
     "\n=== S5: what to report while the test image is shown (hold the device upright, the three touch keys at the\n"
     "=== bottom; the image stays after the refresh, rails off, as long as you like):\n"
@@ -328,8 +338,18 @@ static const char S5_QUESTIONS[] =
 
 static int run_stage(int stage, int argc, char **argv)
 {
-    s4_t c = {.pgfail_phase = -1, .steps = stage == 6 ? 5 : 3};
+    s4_t c = {.pgfail_phase = -1, .steps = (stage == 6 || stage == 7) ? 5 : 3};
     s_dur_fail = 0;
+    uint8_t map[16];
+    if (stage == 8) {   // s7ramp m0 .. m15 [dry [auto ...]]: the map comes first
+        if (argc < 17) { printf("usage: s7ramp m0 .. m15 [dry [auto [abort_at] [pgfail_phase]]]\n"); return 1; }
+        for (int i = 0; i < 16; i++) {
+            int v = atoi(argv[1 + i]);
+            if (v < 0 || v > 15 || (i && v < map[i - 1])) { printf("map must be 16 levels 0..15, non-decreasing\n"); return 1; }
+            map[i] = (uint8_t)v;
+        }
+        argc -= 16; argv += 16;
+    }
     c.dry = argc > 1 && !strcmp(argv[1], "dry");
     if (argc > 1 && !c.dry) { printf("usage: s%d | s%d dry | s%d dry auto [abort_at] [pgfail_phase]\n", stage, stage, stage); return 1; }
     c.autorun = c.dry && argc > 2 && !strcmp(argv[2], "auto");
@@ -380,6 +400,50 @@ static int run_stage(int stage, int argc, char **argv)
         err = refresh(&c, "3 GC16 black -> white", &plus_wf_gc16, BLACK, WHITE);
         if (err != ESP_OK) goto failed;
         printf("\n=== S4 sequence complete. Look: uniform white? any stripes or ghost of the black step?\n");
+    } else if (stage == 7) {
+        static const char *const what[3] = {
+            "card 1/3, CLEAN from white (GC16): flashes, then the card with ONE mark at the bottom",
+            "card 2/3, GRAY from white: CLEAN to white first, then GL16 to the card with TWO marks",
+            "card 3/3, GRAY from mid gray: CLEAN to flat gray 7 first, then GL16 to the card with THREE marks"};
+        for (int k = 0; k < 3; k++) {
+            if (wait_key(&c, 2 + k, what[k]) < 0) goto stopped;
+            char nm[48];
+            if (k == 1) {
+                memset(c.target, WHITE, img);
+                err = show(&c, "3a GC16 card -> white", &plus_wf_gc16, NULL);
+                if (err != ESP_OK) goto failed;
+            } else if (k == 2) {
+                memset(c.target, 0x77, img);
+                err = show(&c, "4a GC16 card -> gray 7", &plus_wf_gc16, NULL);
+                if (err != ESP_OK) goto failed;
+            }
+            s7_card(c.target, k + 1);
+            snprintf(nm, sizeof nm, "%d%s %s -> card %d", 2 + k, k ? "b" : "", k ? "GL16" : "GC16", k + 1);
+            err = show(&c, nm, k ? &plus_wf_gl16 : &plus_wf_gc16, NULL);
+            if (err != ESP_OK) goto failed;
+            printf("%s", S7_PHOTO_NOTE);
+        }
+        if (wait_key(&c, 5, "photos of card 3 done? volume + clears to white (CLEAN)") < 0) goto stopped;
+        memset(c.target, WHITE, img);
+        err = show(&c, "5 GC16 card -> white", &plus_wf_gc16, NULL);
+        if (err != ESP_OK) goto failed;
+        printf("\n=== S7 cards complete (screen white). Refreshes outside the 10 %% duration bound: %u\n", s_dur_fail);
+    } else if (stage == 8) {
+        printf("map:");
+        for (int i = 0; i < 16; i++) printf(" %u", map[i]);
+        printf("\n");
+        if (wait_key(&c, 2, "ramp through the map (GL16 from white): 16 bands, black at the top to white at the bottom")
+            < 0)
+            goto stopped;
+        s7_ramp_map(c.target, map);
+        err = show(&c, "2 GL16 white -> mapped ramp", &plus_wf_gl16, NULL);
+        if (err != ESP_OK) goto failed;
+        if (wait_key(&c, 3, "look at the ramp (even steps? any two bands the same?), then volume + clears to white") < 0)
+            goto stopped;
+        memset(c.target, WHITE, img);
+        err = show(&c, "3 GC16 ramp -> white", &plus_wf_gc16, NULL);
+        if (err != ESP_OK) goto failed;
+        printf("\n=== ramp check complete (screen white).\n");
     } else if (stage == 6) {
         printf("%s", S6_QUESTIONS);
         if (wait_key(&c, 2, "GRAY ramp (GL16 from white): 16 bands from black at the top to white at the bottom") < 0)
@@ -464,3 +528,5 @@ out:
 int spike_s4_cmd(int argc, char **argv) { return run_stage(4, argc, argv); }
 int spike_s5_cmd(int argc, char **argv) { return run_stage(5, argc, argv); }
 int spike_s6_cmd(int argc, char **argv) { return run_stage(6, argc, argv); }
+int spike_s7_cmd(int argc, char **argv) { return run_stage(7, argc, argv); }
+int spike_s7ramp_cmd(int argc, char **argv) { return run_stage(8, argc, argv); }

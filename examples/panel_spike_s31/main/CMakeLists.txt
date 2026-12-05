@@ -1,7 +1,7 @@
 # The panel sources are compiled into this spike only; the kiban component's own build is unchanged.
 set(PANEL ${CMAKE_CURRENT_LIST_DIR}/../../../components/kiban/src/panel)
 idf_component_register(
-    SRCS "panel_spike.c" "spike_s3.c" "spike_s4.c" "s5_pattern.c" "s6_pattern.c"
+    SRCS "panel_spike.c" "spike_s3.c" "spike_s4.c" "s5_pattern.c" "s6_pattern.c" "s7_card.c"
          "${PANEL}/plus_power.c" "${PANEL}/plus_bus.c" "${PANEL}/plus_engine.c"
          "${PANEL}/phase_gen.c" "${PANEL}/plus_waveforms.c"
     INCLUDE_DIRS "." "${PANEL}"

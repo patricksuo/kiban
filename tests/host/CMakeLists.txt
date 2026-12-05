@@ -43,6 +43,6 @@ target_include_directories(test_s5_pattern PRIVATE ${PANEL} ${SPIKE})
 add_test(NAME s5_pattern COMMAND test_s5_pattern)
 
 # S6 pictures and region of the spike app through the generator (region columns, no drive outside).
-add_executable(test_s6_pattern test_s6_pattern.c ${SPIKE}/s6_pattern.c ${PANEL}/phase_gen.c ${PANEL}/plus_waveforms.c)
+add_executable(test_s6_pattern test_s6_pattern.c ${SPIKE}/s6_pattern.c ${SPIKE}/s7_card.c ${PANEL}/phase_gen.c ${PANEL}/plus_waveforms.c)
 target_include_directories(test_s6_pattern PRIVATE ${PANEL} ${SPIKE})
 add_test(NAME s6_pattern COMMAND test_s6_pattern)

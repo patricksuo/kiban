@@ -10,6 +10,7 @@
 #include "phase_gen.h"
 #include "plus_waveforms.h"
 #include "s6_pattern.h"
+#include "s7_card.h"
 
 #define LB2 (S6_H / 2)   // 4 bpp bytes per native line
 #define LB4 (S6_H / 4)   // bus bytes per native line
@@ -96,6 +97,24 @@ int main(void)
             if ((target[i] >> 4) % 15 || (target[i] & 15) % 15) gray++;
         CHECK(gray == 0, "page %d has %d gray bytes", w, gray);
     }
+
+    // S7 card (geometry repeated in tools/plus_gray_calib.py): patch centres, fiducials, dot, path marks.
+    for (int path = 1; path <= 3; path++) {
+        s7_card(target, path);
+        for (int lv = 0; lv < 16; lv++)
+            CHECK(s6_get(target, S7_PATCH_PX0 + (lv % 4) * S7_PATCH_DX + S7_PATCH_W / 2,
+                         S7_PATCH_PY0 + (lv / 4) * S7_PATCH_DY + S7_PATCH_H / 2) == lv, "card patch %d", lv);
+        CHECK(s6_get(target, S7_FID_INSET + 32, S7_FID_INSET + 32) == 0, "fiducial TL");
+        CHECK(s6_get(target, S6_W - S7_FID_INSET - 32, S6_H - S7_FID_INSET - 32) == 0, "fiducial BR");
+        CHECK(s6_get(target, S7_DOT_PX + 12, S7_DOT_PY + 12) == 0, "orientation dot");
+        int dark = 0;
+        for (int px = 270; px < 420; px += 4) dark += s6_get(target, px, S7_MARK_PY + 12) == 0;
+        CHECK(dark == path * 6, "path %d marks: %d dark samples", path, dark);
+        CHECK(s6_get(target, 342, S7_MARK_PY + 12) == (path == 2 ? 15 : 0), "path %d mark centre", path);
+    }
+    static const uint8_t m[16] = {0, 2, 3, 4, 5, 6, 7, 8, 8, 9, 10, 11, 12, 13, 14, 15};
+    s7_ramp_map(target, m);
+    CHECK(s6_get(target, 100, 8 * 76 + 10) == 8 && s6_get(target, 100, 1 * 76 + 10) == 2, "mapped ramp");
 
     printf("test_s6_pattern: %s (%d failures)\n", fails ? "FAIL" : "ok", fails);
     return fails != 0;
