@@ -404,6 +404,7 @@ void app_main(void)
         {.command = "s7", .help = "s7 | s7 dry | s7 dry auto [abort_at] [pgfail_phase]: gray calibration cards, 3 paths (s7 drives the glass)", .func = spike_s7_cmd},
         {.command = "s7ramp", .help = "s7ramp m0 .. m15 [dry [auto ...]]: GL16 ramp through a level map, for the eye check", .func = spike_s7ramp_cmd},
         {.command = "s8", .help = "s8 | s8 dry | s8 dry auto [abort_at]: CLEAN aborted at phase 20, then recovery (s8 drives the glass)", .func = spike_s8_cmd},
+        {.command = "s9", .help = "s9 | s9 dry | s9 dry auto [abort_at]: soak: 200 mixed (half under flash load), 200 GRAY toggles, 1 h static (s9 drives the glass)", .func = spike_s9_cmd},
         {.command = "keys", .help = "keys [secs] [buzz]: print changes of TCA port 1 (volume keys), optional motor pulses", .func = spike_keys_cmd},
         {.command = "bench", .help = "LUT build + half phase on each core (no bus)", .func = spike_bench_cmd},
         {.command = "rawreset", .help = "software reset without shutdown handlers", .func = cmd_rawreset},

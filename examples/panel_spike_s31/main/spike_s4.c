@@ -25,6 +25,11 @@
 // S8 abort and recovery (`s8`, same options, 5 waits): recovery; GC16 -> page A; GC16 page A -> page B with the
 // PWR_GOOD check forced to fail at check S8_ABORT_CHECK (XOE low at once, engine stops, power-down), timed and
 // bounded; then the recovery sequence and GC16 white -> page B; the page stays; GC16 -> white.
+//
+// S9 soak (`s9`, same options, 3 waits): recovery; 200 mixed refreshes (8 kinds in turn: CLEAN, FAST, GRAY, region),
+// the second 100 with a flash-streaming load on both cores at priority 1; 200 GL16 toggles of the box between white
+// and gray 4, then CLEAN to white; page A for an hour with the rails off (10 s in a dry run), then CLEAN to white;
+// the user looks for ghosts on white, then on gray 8. Late slots are counted, not fatal, in this stage.
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -63,6 +68,10 @@
 #define S8_ABORT_CHECK 20
 #define S8_ABORT_STR "20"
 #define S8_OFF_BOUND_MS 300
+// S9 soak (design/004 §7): mixed refreshes, GRAY toggles of the box, static image time.
+#define S9_MIXED 200
+#define S9_TOGGLES 200
+#define S9_STATIC_S 3600
 
 // Recovery push frames: PUSH_CYCLES x (PUSH_N black, PUSH_N white); every pixel gets the same code, so the
 // net drive is 0 by construction (design/004 §4.4). The vendor's clear is 3 x (10 black, 10 white, 3 none)
@@ -216,6 +225,13 @@ static void print_down(const plus_pwr_down_report_t *d)
 // what the caller put there. `rg`: native region (NULL = whole screen); outside it every phase is no-drive.
 #define KEEP (-1)
 static unsigned s_dur_fail;   // refreshes whose scan time missed (phases + 1) x T by more than 10 % (S6 criterion)
+// S9: totals over many refreshes; late slots are counted instead of stopping the stage when s_late_ok is set (a
+// late phase is safe, design/004 §3.3; refused starts and underruns still stop it).
+static struct {
+    unsigned n, late, refused, underruns, msync, late_refreshes, dur_fail;
+    uint32_t ready_max, check_max, scan_ms_max_gc16, scan_ms_max_du, down_ms_max;
+} s_agg;
+static bool s_late_ok;
 static esp_err_t refresh_rg(s4_t *c, const char *name, const plus_wf_t *wf, int from, int to, const s6_region_t *rg)
 {
     size_t img = (size_t)LINES * LINE_BYTES * 2;
@@ -303,9 +319,17 @@ static esp_err_t refresh_rg(s4_t *c, const char *name, const plus_wf_t *wf, int 
     print_down(&down);
     bool off = rails_off();
     printf("  after: rails %s\n", off ? "off (verified)" : "NOT VERIFIED OFF");
+    s_agg.n++;
+    s_agg.late += st.late; s_agg.refused += st.refused; s_agg.underruns += bs.underruns;
+    s_agg.msync += st.msync_errors; s_agg.late_refreshes += st.late != 0; s_agg.dur_fail += !dur_ok;
+    if (st.ready_us_max > s_agg.ready_max) s_agg.ready_max = st.ready_us_max;
+    if (st.check_us_max > s_agg.check_max) s_agg.check_max = st.check_us_max;
+    uint32_t *smax = wf->phases > 30 ? &s_agg.scan_ms_max_gc16 : &s_agg.scan_ms_max_du;
+    if ((uint32_t)scan_ms > *smax) *smax = (uint32_t)scan_ms;
+    if ((uint32_t)((t3 - t2) / 1000) > s_agg.down_ms_max) s_agg.down_ms_max = (uint32_t)((t3 - t2) / 1000);
     if (job.err != ESP_OK) return job.err;
     if (down.err != ESP_OK || !off) return down.err ? down.err : ESP_ERR_INVALID_STATE;
-    if (st.late || st.refused || bs.underruns) return ESP_ERR_INVALID_RESPONSE;
+    if ((st.late && !s_late_ok) || st.refused || bs.underruns) return ESP_ERR_INVALID_RESPONSE;
     return ESP_OK;
 }
 
@@ -336,6 +360,55 @@ static const char S6_QUESTIONS[] =
     "===  Q2 Flips: did each page turn come out clean? Any leftover shadow of the other page's square or bars?\n"
     "===  Q3 Box: did anything OUTSIDE the box flash or change during the three box updates? Is the page whole again\n"
     "===     at the end (bars continuous across where the box was)?\n";
+
+// S9 background load: one task per core at priority 1 (below the engine, above IDLE) streams a 512 KB table that
+// lives in flash, one load per 64 B line, so every load misses the cache and fetches from flash (research/007 §4.9:
+// flash traffic slows the other core's PSRAM misses about 3x). It runs only while the engine's tasks wait.
+#define HOG_WORDS (512 * 1024 / 4)
+static const uint32_t s_hog_rodata[HOG_WORDS] = {[0] = 1, [HOG_WORDS - 1] = 2};   // in flash (.rodata)
+static volatile bool s_hog_run;
+static volatile uint32_t s_hog_sink, s_hog_passes[2];
+static TaskHandle_t s_hog_task[2];
+static void hog_task(void *arg)
+{
+    int core = (int)(intptr_t)arg;
+    while (s_hog_run) {
+        uint32_t s = 0;
+        for (size_t i = 0; i < HOG_WORDS; i += 16) s += s_hog_rodata[i];
+        s_hog_sink += s;
+        s_hog_passes[core]++;
+        vTaskDelay(1);   // let IDLE run (task watchdog)
+    }
+    s_hog_task[core] = NULL;
+    vTaskDelete(NULL);
+}
+static void hog_start(void)
+{
+    s_hog_run = true;
+    s_hog_passes[0] = s_hog_passes[1] = 0;
+    for (int k = 0; k < 2; k++) xTaskCreatePinnedToCore(hog_task, "s9_hog", 3072, (void *)(intptr_t)k, 1, &s_hog_task[k], k);
+}
+static void hog_stop(void)
+{
+    s_hog_run = false;
+    while (s_hog_task[0] || s_hog_task[1]) vTaskDelay(pdMS_TO_TICKS(10));
+}
+
+static void print_agg(const char *what)
+{
+    printf("=== %s: %u refreshes; late slots %u (in %u refreshes), refused %u, underruns %u, msync errors %u;"
+           " scan max GC16/GL16 %lu ms, DU %lu ms; power-down max %lu ms; slot->ready max %lu us; PWR_GOOD check max"
+           " %lu us; outside the 10 %% duration bound %u\n", what, s_agg.n, s_agg.late, s_agg.late_refreshes,
+           s_agg.refused, s_agg.underruns, s_agg.msync, (unsigned long)s_agg.scan_ms_max_gc16,
+           (unsigned long)s_agg.scan_ms_max_du, (unsigned long)s_agg.down_ms_max, (unsigned long)s_agg.ready_max,
+           (unsigned long)s_agg.check_max, s_agg.dur_fail);
+    memset(&s_agg, 0, sizeof s_agg);
+}
+
+static const char S9_LOOK[] =
+    "\n=== S9: what to report. The screen was cleared with CLEAN after (1) 200 GRAY toggles of the middle box between\n"
+    "=== white and gray 4, and (2) page A left standing for an hour. Look for a ghost of either: a rectangle in the\n"
+    "=== middle, or page A's bars / black square at the top LEFT. First on white, then on a mid gray.\n";
 
 static const char S7_PHOTO_NOTE[] =
     "=== Photograph the card now: phone, no flash, upright (touch keys at the bottom), the whole screen in the frame\n"
@@ -483,6 +556,90 @@ static int run_stage(int stage, int argc, char **argv)
         err = show(&c, "5 GC16 page B -> white", &plus_wf_gc16, NULL);
         if (err != ESP_OK) goto failed;
         printf("\n=== S8 sequence complete (screen white).\n");
+    } else if (stage == 9) {   // S9 soak
+        const int static_s = c.dry ? 10 : S9_STATIC_S;
+        s6_region_t rg = s6_region(S6_BOX_PX, S6_BOX_PY, S6_BOX_W, S6_BOX_H);
+        uint8_t *pageb = heap_caps_malloc(img, MALLOC_CAP_SPIRAM);
+        if (!pageb) { printf("PSRAM alloc failed\n"); err = ESP_ERR_NO_MEM; goto failed; }
+        s6_page(pageb, 1);
+        memset(&s_agg, 0, sizeof s_agg);
+        s_late_ok = true;
+        // Part 1: 200 mixed refreshes, the second half with the flash load on both cores.
+        printf("\n=== S9 part 1: %d mixed refreshes (CLEAN, GRAY, FAST, regions); flash load from refresh %d\n",
+               S9_MIXED, S9_MIXED / 2 + 1);
+        for (int i = 0; i < S9_MIXED && err == ESP_OK; i++) {
+            if (i == S9_MIXED / 2) {
+                print_agg("part 1a (no load)");
+                hog_start();
+            }
+            char nm[48];
+            int op = i % 8;
+            const plus_wf_t *wf;
+            const s6_region_t *r = NULL;
+            memcpy(c.target, c.glass, img);
+            switch (op) {
+            case 0: s6_page(c.target, 0); wf = &plus_wf_gc16; break;
+            case 1: s6_page(c.target, 1); wf = &plus_wf_du; break;
+            case 2: s6_page(c.target, 0); wf = &plus_wf_du; break;
+            case 3: s6_ramp(c.target); wf = &plus_wf_gl16; break;
+            case 4: memcpy(c.target, pageb, img); wf = &plus_wf_gc16; break;
+            case 5: s6_checker(c.target, S6_BOX_PX, S6_BOX_PY, S6_BOX_W, S6_BOX_H, 40); wf = &plus_wf_gc16; r = &rg; break;
+            case 6: s6_rect(c.target, S6_BOX_PX, S6_BOX_PY, S6_BOX_W, S6_BOX_H, 7); wf = &plus_wf_gl16; r = &rg; break;
+            default: s6_copy_rect(c.target, pageb, S6_BOX_PX, S6_BOX_PY, S6_BOX_W, S6_BOX_H); wf = &plus_wf_du; r = &rg; break;
+            }
+            snprintf(nm, sizeof nm, "S9.1 #%d/%d op %d%s", i + 1, S9_MIXED, op, i >= S9_MIXED / 2 ? " (load)" : "");
+            err = show(&c, nm, wf, r);
+        }
+        if (s_hog_run) {
+            hog_stop();
+            printf("  flash load passes over 512 KB: core 0 %lu, core 1 %lu\n", (unsigned long)s_hog_passes[0],
+                   (unsigned long)s_hog_passes[1]);
+        }
+        print_agg("part 1b (flash load on both cores)");
+        if (err != ESP_OK) { heap_caps_free(pageb); goto failed; }
+        // Part 2: GRAY toggles of the box between white and level 4, then CLEAN to white.
+        printf("\n=== S9 part 2: %d GL16 toggles of the box, white <-> gray 4, then CLEAN to white\n", S9_TOGGLES);
+        memset(c.target, WHITE, img);
+        err = show(&c, "S9.2 GC16 -> white", &plus_wf_gc16, NULL);
+        for (int i = 0; i < S9_TOGGLES && err == ESP_OK; i++) {
+            char nm[40];
+            memcpy(c.target, c.glass, img);
+            s6_rect(c.target, S6_BOX_PX, S6_BOX_PY, S6_BOX_W, S6_BOX_H, (i & 1) ? 15 : 4);
+            snprintf(nm, sizeof nm, "S9.2 toggle %d/%d -> %s", i + 1, S9_TOGGLES, (i & 1) ? "white" : "gray 4");
+            err = show(&c, nm, &plus_wf_gl16, &rg);
+        }
+        if (err == ESP_OK) {
+            memset(c.target, WHITE, img);
+            err = show(&c, "S9.2 GC16 -> white (CLEAN after the toggles)", &plus_wf_gc16, NULL);
+        }
+        print_agg("part 2 (GRAY toggles)");
+        heap_caps_free(pageb);
+        if (err != ESP_OK) goto failed;
+        // Part 3: page A stands still with the rails off, then CLEAN to white.
+        s6_page(c.target, 0);
+        err = show(&c, "S9.3 GC16 -> page A (static)", &plus_wf_gc16, NULL);
+        if (err != ESP_OK) goto failed;
+        printf("\n=== S9 part 3: page A stands for %d s (rails off)\n", static_s);
+        for (int s = 0; s < static_s; s += 60) {
+            vTaskDelay(pdMS_TO_TICKS((static_s - s < 60 ? static_s - s : 60) * 1000));
+            if ((s / 60) % 5 == 4) printf("  %d s of %d\n", s + 60, static_s);
+        }
+        memset(c.target, WHITE, img);
+        err = show(&c, "S9.3 GC16 page A -> white (CLEAN after the hour)", &plus_wf_gc16, NULL);
+        print_agg("part 3 (static)");
+        if (err != ESP_OK) goto failed;
+        s_late_ok = false;
+        printf("%s", S9_LOOK);
+        if (wait_key(&c, 2, "look at the WHITE screen for a ghost; then volume + shows a mid gray (CLEAN)") < 0) goto stopped;
+        memset(c.target, 0x88, img);
+        err = show(&c, "S9.4 GC16 -> gray 8", &plus_wf_gc16, NULL);
+        if (err != ESP_OK) goto failed;
+        printf("%s", S9_LOOK);
+        if (wait_key(&c, 3, "look at the GRAY screen for a ghost; then volume + clears to white (CLEAN)") < 0) goto stopped;
+        memset(c.target, WHITE, img);
+        err = show(&c, "S9.5 GC16 -> white", &plus_wf_gc16, NULL);
+        if (err != ESP_OK) goto failed;
+        printf("\n=== S9 sequence complete (screen white).\n");
     } else if (stage == STAGE_RAMP) {
         printf("map:");
         for (int i = 0; i < 16; i++) printf(" %u", map[i]);
@@ -571,6 +728,8 @@ stopped:
     printf("\n=== S%d stopped by volume - (rails off)\n", stage);
     rc = 0;
 out:
+    if (s_hog_run) hog_stop();
+    s_late_ok = false;
     if (bus_up) plus_bus_deinit();
     gpio_set_level(PLUS_PIN_XOE, 0);
     gpio_set_level(PLUS_PIN_MODE, 0);
@@ -586,3 +745,4 @@ int spike_s6_cmd(int argc, char **argv) { return run_stage(6, argc, argv); }
 int spike_s7_cmd(int argc, char **argv) { return run_stage(7, argc, argv); }
 int spike_s7ramp_cmd(int argc, char **argv) { return run_stage(STAGE_RAMP, argc, argv); }
 int spike_s8_cmd(int argc, char **argv) { return run_stage(8, argc, argv); }
+int spike_s9_cmd(int argc, char **argv) { return run_stage(9, argc, argv); }
