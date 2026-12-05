@@ -15,9 +15,10 @@
 #define KIBAN_IOEXP_P0_AMP_EN    (1u << 4)   // not touched in round 1
 #define KIBAN_IOEXP_P0_CAM_SCR   (1u << 5)   // camera / screen rail: on if off, never off (design/005 §4.2)
 #define KIBAN_IOEXP_P0_PWR_GOOD  (1u << 7)   // input
-// TCA9555, port 1 (bit n = P1n): inputs read only; port 1 is never written in round 1.
+// TCA9555, port 1 (bit n = P1n): only P13 is ever written, by kiban_power_off() (design/005 §4.5).
 #define KIBAN_IOEXP_P1_VOL_UP    (1u << 0)   // low = pressed
 #define KIBAN_IOEXP_P1_VOL_DOWN  (1u << 1)   // low = pressed
+#define KIBAN_IOEXP_P1_PWR_PULSE (1u << 3)   // power-off pulse line, idles LOW [source] VB/config.h:91
 #define KIBAN_IOEXP_P1_POWER     (1u << 7)   // low = pressed [measured] research/005
 
 // FT6336U touch controller.

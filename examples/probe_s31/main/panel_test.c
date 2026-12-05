@@ -18,6 +18,7 @@
 #include "kiban/haptic.h"
 #include "kiban/keys.h"
 #include "kiban/panel.h"
+#include "kiban/power.h"
 #include "panel_test.h"
 
 #define W 684
@@ -57,7 +58,7 @@ static void print_stats(void)
 // true = go on; false = volume - (stop).
 static bool wait_step(bool dry, int n, const char *what)
 {
-    printf("\n=== step %d/7: %s\n", n, what);
+    printf("\n=== step %d: %s\n", n, what);
     if (dry) return true;
     printf("=== volume + = run this step, volume - = stop\n");
     kiban_haptic_pulse(60);
@@ -153,4 +154,34 @@ out:
     s_fb = NULL;
     printf("panel end\n");
     return rc;
+}
+
+// `poweroff` (design/005 §4.5): the screen gets a mark (white with a black square in the middle, through
+// panel.h), then at volume + kiban_power_off() pulses TCA P13. On battery the board should go dead; the POWER key
+// then powers it on, and the next boot buzzes and reports the power-cut evidence (`board`). With USB attached the
+// call may return ESP_ERR_TIMEOUT after 5 s.
+int poweroff_cmd(int argc, char **argv)
+{
+    (void)argc; (void)argv;
+    const kiban_keys_cfg_t kc = {.debounce_ms = 20, .long_ms = 600, .cover_keys = false};
+    if (kiban_keys_init(&kc) != ESP_OK) { printf("keys init failed\n"); return 1; }
+    s_fb = heap_caps_malloc((size_t)STRIDE * H, MALLOC_CAP_SPIRAM);
+    if (!s_fb) { printf("no PSRAM for the frame\n"); return 1; }
+    memset(s_fb, 0x00, (size_t)STRIDE * H);
+    rect(192, 458, 300, 300, 15);
+    esp_err_t err = kiban_panel_init(NULL);
+    if (err == ESP_OK) err = kiban_panel_submit(s_fb, STRIDE, (kiban_rect_t){0}, KIBAN_PANEL_FAST, 0);
+    printf("mark on the screen: %s\n", esp_err_to_name(err));
+    kiban_panel_deinit();
+    free(s_fb);
+    s_fb = NULL;
+    if (!wait_step(false, 1, "power off: the board should go dead (no buzz, no USB)")) {
+        printf("poweroff end (stopped)\n");
+        return 0;
+    }
+    fflush(stdout);
+    vTaskDelay(pdMS_TO_TICKS(100));
+    err = kiban_power_off(5000);
+    printf("power off returned %s: the board is still powered\npoweroff end\n", esp_err_to_name(err));
+    return 0;
 }

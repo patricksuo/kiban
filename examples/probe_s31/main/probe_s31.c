@@ -1,7 +1,7 @@
 // kiban probe for the Metalio E-Ink 4 Plus (ESP32-S31): the board from a serial console, through kiban's public API
 // where kiban has one (board, keys, touch, haptic, power) and raw I2C reads elsewhere.
 // Writes: kiban_board_init() only (design/005 §4.1: panel bus pins safe, GPIO36 high, TCA9555 port 0 P00..P03 low
-// and P05 on if off), and the motor bit (TCA P03) through kiban_haptic_pulse(). No port 1 writes, no charger
+// and P05 on if off), and the motor bit (TCA P03) through kiban_haptic_pulse(). Port 1: only P13, by the `poweroff` command (kiban_power_off). No charger
 // writes, no power-off pulses, no NVS; the panel is driven only by the `panel` command (kiban/panel.h). Raw reads use one-shot device handles; the expander is
 // read through kiban (its only owner).
 #include <stdio.h>
@@ -18,6 +18,7 @@
 #include "esp_log.h"
 #include "esp_ota_ops.h"
 #include "esp_psram.h"
+#include "esp_attr.h"
 #include "esp_system.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
@@ -87,6 +88,38 @@ static int cmd_info(int argc, char **argv)
     return 0;
 }
 
+// Power-cut evidence (design/005 §4.5): RTC memory keeps this across resets but not across a power cut. A boot that
+// finds no magic followed a power cut (or the first flash); it records the expander state seen before init, which
+// is the TCA9555 power-on default (output 0xffff, config 0xffff) only if the expander lost power too.
+#define BOOTREC_MAGIC 0x504C5553u
+static RTC_NOINIT_ATTR struct {
+    uint32_t magic, boots;
+    int first_reason;
+    uint16_t first_out, first_conf;
+} s_bootrec;
+
+static void bootrec_update(void)
+{
+    const kiban_board_boot_info_t b = kiban_board_boot_info();
+    if (s_bootrec.magic != BOOTREC_MAGIC) {
+        s_bootrec.magic = BOOTREC_MAGIC;
+        s_bootrec.boots = 0;
+        s_bootrec.first_reason = b.reset_reason;
+        s_bootrec.first_out = b.ioexp_output;
+        s_bootrec.first_conf = b.ioexp_config;
+    }
+    s_bootrec.boots++;
+}
+
+static void bootrec_print(void)
+{
+    printf("boots since the last power cut: %lu; that first boot: reset reason %d, expander before init output 0x%04x"
+           " config 0x%04x%s\n", (unsigned long)s_bootrec.boots, s_bootrec.first_reason, s_bootrec.first_out,
+           s_bootrec.first_conf,
+           s_bootrec.first_out == 0xffff && s_bootrec.first_conf == 0xffff ? " (expander power-on default: it lost power)"
+                                                                           : "");
+}
+
 static int cmd_board(int argc, char **argv)
 {
     (void)argc; (void)argv;
@@ -100,6 +133,7 @@ static int cmd_board(int argc, char **argv)
            b.ioexp_valid ? "valid" : "not read", b.reset_reason);
     printf("usb on esp: %s (%s), vbus: %s (%s)\n", usb ? "yes" : "no", esp_err_to_name(ue), vbus ? "yes" : "no",
            esp_err_to_name(ve));
+    bootrec_print();
     return 0;
 }
 
@@ -328,6 +362,9 @@ void app_main(void)
     esp_err_t err = kiban_board_init(NULL);
     if (err != ESP_OK) ESP_LOGE(TAG, "board init: %s", esp_err_to_name(err));
     s_bus = kiban_board_i2c();
+    bootrec_update();
+    bootrec_print();
+    if (err == ESP_OK) kiban_haptic_pulse(300);   // felt at every boot: shows a power-on by the POWER key
     gpio_config_t in = {.pin_bit_mask = 1ULL << PIN_TOUCH_INT, .mode = GPIO_MODE_INPUT};
     gpio_config(&in);
 
@@ -351,6 +388,7 @@ void app_main(void)
         {.command = "buzz", .help = "buzz [ms]: motor pulse", .func = cmd_buzz},
         {.command = "guide", .help = "top key, then five touches, in order, no time limit; buzz = recorded", .func = cmd_guide},
         {.command = "panel", .help = "panel [auto]: kiban/panel.h on the glass, one step per volume + (auto: no waits)", .func = panel_test_cmd},
+        {.command = "poweroff", .help = "poweroff: mark the screen, then power off at volume + (design/005 §4.5)", .func = poweroff_cmd},
         {.command = "reboot", .help = "software reset", .func = cmd_reboot},
     };
     for (size_t i = 0; i < sizeof cmds / sizeof cmds[0]; i++) ESP_ERROR_CHECK(esp_console_cmd_register(&cmds[i]));

@@ -1,10 +1,12 @@
-// E-Ink 4 Plus sleep, first round (design/005 §3, §4.5): light sleep, VBUS polling, motor off. No deep sleep and no
-// power-off until power-off is verified on the device; P13 (the power-off pulse line) is never touched here.
+// E-Ink 4 Plus sleep and power-off (design/005 §3, §4.5): light sleep, VBUS polling, motor off, power-off through
+// the P13 pulse train (being verified on the device). No deep sleep.
 #include "kiban/power.h"
 
 #include "driver/gpio.h"
 #include "esp_check.h"
 #include "esp_log.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 #include "ioexp_port.h"
 #include "kiban/charger.h"
 #include "kiban/ioexp.h"
@@ -42,10 +44,24 @@ esp_sleep_wakeup_cause_t kiban_power_light_sleep(const kiban_wake_cfg_t *w)
     return ESP_SLEEP_WAKEUP_UNDEFINED;
 }
 
+// The vendor's power-off [source] VB/config.h:91-93, VD/panel/epd_board_adapter.c:650-661: TCA P13 idles LOW and
+// takes 15 pulses of 100 ms high / 100 ms low; the power switch cuts the battery. Bounded like the E-Ink 4's:
+// pulses until power goes or max_ms passes, then P13 back low. Only bit P13 of port 1 is written (masked
+// read-modify-write: P12 and P14 keep the levels read back). design/005 §4.5.
 esp_err_t kiban_power_off(uint32_t max_ms)
 {
-    (void)max_ms;
-    return ESP_ERR_NOT_SUPPORTED;
+    kiban_power_prepare();
+    ESP_RETURN_ON_ERROR(kiban_ioexp_port_update(1, KIBAN_IOEXP_P1_PWR_PULSE, 0), TAG, "P13 low");
+    ESP_RETURN_ON_ERROR(kiban_ioexp_port_config(1, KIBAN_IOEXP_P1_PWR_PULSE, 0), TAG, "P13 output");
+    ESP_LOGW(TAG, "power off: pulsing P13 for up to %lu ms", (unsigned long)max_ms);
+    for (uint32_t t = 0; t < max_ms; t += 200) {
+        kiban_ioexp_port_update(1, KIBAN_IOEXP_P1_PWR_PULSE, KIBAN_IOEXP_P1_PWR_PULSE);
+        vTaskDelay(pdMS_TO_TICKS(100));
+        kiban_ioexp_port_update(1, KIBAN_IOEXP_P1_PWR_PULSE, 0);
+        vTaskDelay(pdMS_TO_TICKS(100));
+    }
+    ESP_LOGW(TAG, "power off: still running after %lu ms (external power present?)", (unsigned long)max_ms);
+    return ESP_ERR_TIMEOUT;
 }
 
 esp_err_t kiban_power_usb_poll(bool *vbus)
