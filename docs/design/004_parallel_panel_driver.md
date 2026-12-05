@@ -3,7 +3,8 @@
 Status: draft, 2026-12-05. S0 (host), S1–S3 (device, glass not driven), S4 (first light), S5 (geometry), S6
 (modes, region), S7 (gray calibration: identity map, 16 levels), S8 (abort and recovery) and S9 (soak) passed: tables and phase
 generator (`components/kiban/src/panel/`), TPS65185 power path (`plus_power`), bus (`plus_bus`) and phase engine with
-regions (`plus_engine`), run from the spike app `examples/panel_spike_s31/`. No panel API yet.
+regions (`plus_engine`), run from the spike app `examples/panel_spike_s31/`. `kiban/panel.h` (§5.1) is implemented
+and checked on the glass (005 §8).
 Builds on research/005 (board facts) and research/006 (waveform sources and the decision to use the vendor tables).
 Datasheet citations `DS` = TI TPS65185 datasheet SLVSAQ8G (Feb 2011, revised Sep 2017).
 

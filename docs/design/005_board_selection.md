@@ -1,6 +1,7 @@
 # 005 · Board selection: one kiban, two boards
 
-Status: draft, 2026-12-05. Decisions B1–B7 taken by the user the same day (§6); nothing implemented yet. Builds on
+Status: 2026-12-05. Decisions B1–B7 taken by the user the same day (§6). Round 1 implemented except Plus
+power-off (§4.5, next) and checked on the glass (§8). Builds on
 002 (public API and rules), 004 (Plus panel driver; §5.0 roles of `panel.h` and `epd.h`) and research/005 (Plus
 board facts). Reviewed once (Gemini 4 Neon); its findings were checked against the sources and are folded in.
 
@@ -250,3 +251,27 @@ manabu stays an E-Ink 4 build.
 - `plus_engine` allocates its LUT and worker on the first run and has no teardown: `panel.h` needs an init and a
   deinit (004 §2.1 rule: allocate at init). Also to define with `panel.h`: `kiban_panel_config_t`,
   `kiban_panel_stats_t`, and what `timeout_ms` means when a running waveform cannot be cancelled.
+
+## 8. Round 1 as built
+
+- Implemented as §1–§4, with these differences:
+  - Plus I²C default 100 kHz (`KIBAN_BOARD_I2C_HZ_DEFAULT`): S1–S9 were validated at it.
+  - `kiban_board_init()` calls `plus_pwr_init()` (rails forced off, the `esp_restart()` handler); `panel.h` does not
+    call it again.
+  - The Plus panel sources also need `esp_hal_i2s` (`hal/lcd_periph.h` includes `hal/i2s_ll.h`), and a Plus product
+    sets `CONFIG_FREERTOS_HZ=1000` besides §1.2's list.
+  - Only the capacity moved out of `battery_soc`; its OCV curve and sleep draw are still the E-Ink 4's.
+  - Plus light sleep with `power_key` wakes on the expander INT (GPIO2), `[to-verify]` (§7).
+  - The 0.5.0 version bump is not done yet.
+- `panel.h` (004 §5.1) is implemented in `src/panel/panel.c` with the S4–S9 refresh and S8 recovery. Two kiban
+  tasks: the phase worker and a refresh coordinator on the other core (002 §2 exception).
+- Checks:
+  - Host tests 7/7. Builds: E-Ink 4 probe and bench (IDF 6.0.3), Plus probe and panel spike (IDF 6.1.1).
+  - bunko for the E-Ink 4 builds against it with one change (`bk_ui/battery.c`: `kiban_board_battery_mah()`).
+  - On the glass 2026-12-05 (`examples/probe_s31`, `panel`): init (internal −83 KB, PSRAM −1.25 MB); first submit =
+    recovery + CLEAN, 2.86 s; GRAY 16-band ramp 0.96 s; FAST page 0.64 s; CLEAN / GRAY / FAST on a 340 × 400 region
+    0.90 / 0.90 / 0.57 s; CLEAN white; deinit (PSRAM all back, internal −136 B `[to-verify]`: probably task memory
+    freed later by the idle task), init again, recovery. Every refresh 0 late, 0 refused, 0 underruns, rails off.
+    The user saw every step as intended: clean white after recovery, an even ramp, nothing outside the region
+    changed.
+
