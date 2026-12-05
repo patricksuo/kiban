@@ -26,6 +26,10 @@ typedef struct {
     int worker_core;              // the calling task should run on the other core
     int64_t *slot_ts;             // optional: SPV time of each slot (size max_slots), for the caller's statistics
     size_t max_slots;
+    // Region in native coordinates (design/004 §3.1 step 3): lines [y0, y1) and output byte columns [col0, col1)
+    // (4 px per column) are generated from the tables; every other byte of every phase is 00 (no drive).
+    // y1 == 0 means the whole screen. y1 and col1 are clamped to lines / line_bytes.
+    uint16_t region_y0, region_y1, region_col0, region_col1;
     int stall_phase;              // test hook: generation of this phase is delayed by stall_us (-1 = off)
     uint32_t stall_us;
     // Optional: called by the calling task once per slot notification, after the phase it had to generate is

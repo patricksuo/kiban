@@ -400,6 +400,7 @@ void app_main(void)
         {.command = "s3data", .help = "known patterns through both phase buffers, D0 edges counted (rails off)", .func = spike_s3data_cmd},
         {.command = "s4", .help = "s4 | s4 dry | s4 dry auto [abort_at] [pgfail_phase]: first light (s4 drives the glass)", .func = spike_s4_cmd},
         {.command = "s5", .help = "s5 | s5 dry | s5 dry auto [abort_at] [pgfail_phase]: geometry image (s5 drives the glass)", .func = spike_s5_cmd},
+        {.command = "s6", .help = "s6 | s6 dry | s6 dry auto [abort_at] [pgfail_phase]: GRAY ramp, FAST flips, region (s6 drives the glass)", .func = spike_s6_cmd},
         {.command = "keys", .help = "keys [secs] [buzz]: print changes of TCA port 1 (volume keys), optional motor pulses", .func = spike_keys_cmd},
         {.command = "bench", .help = "LUT build + half phase on each core (no bus)", .func = spike_bench_cmd},
         {.command = "rawreset", .help = "software reset without shutdown handlers", .func = cmd_rawreset},

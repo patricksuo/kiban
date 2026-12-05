@@ -12,6 +12,11 @@
 //
 // S5 geometry (design/004 §7) uses the same runner and options (`s5`, `s5 dry`, `s5 dry auto ...`): recovery to
 // white, GC16 white -> test image (s5_pattern.h), the image stays while the user answers, GC16 image -> white.
+//
+// S6 modes (`s6`, same options, 5 waits): recovery to white; GL16 white -> 16-level ramp; DU ramp -> page A, then
+// A/B five more times (no waits between); a box in the middle updated with a region: GC16 -> checkerboard, GL16 ->
+// gray 7, DU -> back to the page (no waits between); the page stays; GC16 -> white. Each scan is checked against
+// (phases + 1) x T within 10 % (s6_pattern.h for the pictures).
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -33,6 +38,7 @@
 #include "plus_power.h"
 #include "plus_waveforms.h"
 #include "s5_pattern.h"
+#include "s6_pattern.h"
 #include "spike_s3.h"
 
 #define LINES 684
@@ -53,6 +59,7 @@ static plus_wf_t s_push_wf = {.name = "PUSH", .phases = PUSH_PHASES, .codes = s_
 
 typedef struct {
     bool dry, autorun;
+    int steps;             // number of waits in the stage (for the prompts)
     int abort_at;          // auto: simulated volume - at this wait (0 = none)
     int pgfail_phase;      // check fails once this many checks have passed in a refresh (-1 = never)
     uint8_t *glass, *target, *buf[2];
@@ -86,7 +93,8 @@ static void buzz(int ms)
 // function returns only after it is released (same debounce).
 static int wait_key(s4_t *c, int step, const char *what)
 {
-    printf("\n=== step %d/3: %s\n=== rails are off. volume + = start this step, volume - = stop the stage\n", step, what);
+    printf("\n=== step %d/%d: %s\n=== rails are off. volume + = start this step, volume - = stop the stage\n", step,
+           c->steps, what);
     if (c->autorun) {
         vTaskDelay(pdMS_TO_TICKS(500));
         int k = (c->abort_at == step) ? -1 : 1;
@@ -186,9 +194,10 @@ static void print_down(const plus_pwr_down_report_t *d)
 }
 
 // One refresh. `from` / `to`: fill glass / target with that byte (both pixels of a byte one level), or KEEP to use
-// what the caller put there.
+// what the caller put there. `rg`: native region (NULL = whole screen); outside it every phase is no-drive.
 #define KEEP (-1)
-static esp_err_t refresh(s4_t *c, const char *name, const plus_wf_t *wf, int from, int to)
+static unsigned s_dur_fail;   // refreshes whose scan time missed (phases + 1) x T by more than 10 % (S6 criterion)
+static esp_err_t refresh_rg(s4_t *c, const char *name, const plus_wf_t *wf, int from, int to, const s6_region_t *rg)
 {
     size_t img = (size_t)LINES * LINE_BYTES * 2;
     if (from != KEEP) memset(c->glass, from, img);
@@ -225,6 +234,11 @@ static esp_err_t refresh(s4_t *c, const char *name, const plus_wf_t *wf, int fro
                             .target = c->target, .phase_buf = {c->buf[0], c->buf[1]}, .lines = LINES,
                             .line_bytes = LINE_BYTES, .worker_core = 1, .slot_ts = c->ts, .max_slots = c->max_slots,
                             .stall_phase = -1, .check = pg_check, .check_arg = c};
+    if (rg) {
+        ec.region_y0 = rg->y0; ec.region_y1 = rg->y1; ec.region_col0 = rg->col0; ec.region_col1 = rg->col1;
+        printf("  region: native lines %u..%u, bus columns %u..%u (pixels %u..%u)\n", rg->y0, rg->y1 - 1, rg->col0,
+               rg->col1 - 1, rg->col0 * 4u, rg->col1 * 4u - 1);
+    }
     plus_engine_stats_t st;
     job_t job = {.cfg = &ec, .st = &st, .done = xSemaphoreCreateBinary()};
     int64_t t1 = esp_timer_get_time();
@@ -259,6 +273,11 @@ static esp_err_t refresh(s4_t *c, const char *name, const plus_wf_t *wf, int fro
     if (c->check_failed) printf("  check failure: %s\n", esp_err_to_name(c->check_err));
     printf("  times: power-up %lld ms, scan %lld ms, power-down %lld ms, total %lld ms\n", (long long)((t1 - t0) / 1000),
            (long long)((t2 - t1) / 1000), (long long)((t3 - t2) / 1000), (long long)((t3 - t0) / 1000));
+    double expect_ms = (wf->phases + 1) * (double)PERIOD_US / 1000.0, scan_ms = (double)(t2 - t1) / 1000.0;
+    bool dur_ok = scan_ms <= expect_ms * 1.1 && scan_ms >= expect_ms * 0.9;
+    if (!dur_ok) s_dur_fail++;
+    printf("  duration: scan %.1f ms vs (%u + 1) x T = %.1f ms -> %s (within 10 %%)\n", scan_ms, wf->phases, expect_ms,
+           dur_ok ? "ok" : "OUT");
     print_down(&down);
     bool off = rails_off();
     printf("  after: rails %s\n", off ? "off (verified)" : "NOT VERIFIED OFF");
@@ -267,6 +286,34 @@ static esp_err_t refresh(s4_t *c, const char *name, const plus_wf_t *wf, int fro
     if (st.late || st.refused || bs.underruns) return ESP_ERR_INVALID_RESPONSE;
     return ESP_OK;
 }
+
+static esp_err_t refresh(s4_t *c, const char *name, const plus_wf_t *wf, int from, int to)
+{
+    return refresh_rg(c, name, wf, from, to, NULL);
+}
+
+// S6 step: target already holds the new picture (equal to glass outside rg); on success glass takes it.
+static esp_err_t show(s4_t *c, const char *name, const plus_wf_t *wf, const s6_region_t *rg)
+{
+    esp_err_t err = refresh_rg(c, name, wf, KEEP, KEEP, rg);
+    if (err == ESP_OK) memcpy(c->glass, c->target, (size_t)LINES * LINE_BYTES * 2);
+    return err;
+}
+
+static const char S6_FLIPS_NOTE[] =
+    "=== The screen turns between two pages 6 times on its own: page A has its black square at the top LEFT, page B\n"
+    "=== at the top RIGHT, and every second bar on page B is short. It ends on page B.\n";
+static const char S6_BOX_NOTE[] =
+    "=== Only a box in the middle of the page is updated, three times on its own: a checkerboard (CLEAN, the box\n"
+    "=== flashes), a flat gray (GRAY), then back to the page (FAST). Watch the rest of the screen: it should not\n"
+    "=== flash or change at all, also next to the box edges.\n";
+static const char S6_QUESTIONS[] =
+    "\n=== S6: what to report (any time, the picture stays with rails off):\n"
+    "===  Q1 Ramp: from black at the top to white at the bottom, how many distinct gray bands can you tell apart?\n"
+    "===     Any band that looks uneven or streaky?\n"
+    "===  Q2 Flips: did each page turn come out clean? Any leftover shadow of the other page's square or bars?\n"
+    "===  Q3 Box: did anything OUTSIDE the box flash or change during the three box updates? Is the page whole again\n"
+    "===     at the end (bars continuous across where the box was)?\n";
 
 static const char S5_QUESTIONS[] =
     "\n=== S5: what to report while the test image is shown (hold the device upright, the three touch keys at the\n"
@@ -281,7 +328,8 @@ static const char S5_QUESTIONS[] =
 
 static int run_stage(int stage, int argc, char **argv)
 {
-    s4_t c = {.pgfail_phase = -1};
+    s4_t c = {.pgfail_phase = -1, .steps = stage == 6 ? 5 : 3};
+    s_dur_fail = 0;
     c.dry = argc > 1 && !strcmp(argv[1], "dry");
     if (argc > 1 && !c.dry) { printf("usage: s%d | s%d dry | s%d dry auto [abort_at] [pgfail_phase]\n", stage, stage, stage); return 1; }
     c.autorun = c.dry && argc > 2 && !strcmp(argv[2], "auto");
@@ -332,6 +380,52 @@ static int run_stage(int stage, int argc, char **argv)
         err = refresh(&c, "3 GC16 black -> white", &plus_wf_gc16, BLACK, WHITE);
         if (err != ESP_OK) goto failed;
         printf("\n=== S4 sequence complete. Look: uniform white? any stripes or ghost of the black step?\n");
+    } else if (stage == 6) {
+        printf("%s", S6_QUESTIONS);
+        if (wait_key(&c, 2, "GRAY ramp (GL16 from white): 16 bands from black at the top to white at the bottom") < 0)
+            goto stopped;
+        s6_ramp(c.target);
+        err = show(&c, "2 GL16 white -> ramp", &plus_wf_gl16, NULL);
+        if (err != ESP_OK) goto failed;
+        printf("%s%s", S6_QUESTIONS, S6_FLIPS_NOTE);
+        if (wait_key(&c, 3, "FAST page turns (DU): ramp -> A, then A/B five more times, ends on B") < 0) goto stopped;
+        for (int i = 0; i < 6; i++) {
+            char nm[40];
+            snprintf(nm, sizeof nm, "3.%d DU -> page %c", i + 1, (i & 1) ? 'B' : 'A');
+            s6_page(c.target, i & 1);
+            err = show(&c, nm, &plus_wf_du, NULL);
+            if (err != ESP_OK) goto failed;
+            vTaskDelay(pdMS_TO_TICKS(400));
+        }
+        printf("%s%s", S6_QUESTIONS, S6_BOX_NOTE);
+        if (wait_key(&c, 4, "box updates: checkerboard (CLEAN), gray (GRAY), back to the page (FAST); only the box") < 0)
+            goto stopped;
+        s6_region_t rg = s6_region(S6_BOX_PX, S6_BOX_PY, S6_BOX_W, S6_BOX_H);
+        uint8_t *page = heap_caps_malloc(img, MALLOC_CAP_SPIRAM);
+        if (!page) { printf("PSRAM alloc failed\n"); err = ESP_ERR_NO_MEM; goto failed; }
+        memcpy(page, c.glass, img);
+        memcpy(c.target, c.glass, img);
+        s6_checker(c.target, S6_BOX_PX, S6_BOX_PY, S6_BOX_W, S6_BOX_H, 40);
+        err = show(&c, "4a GC16 box -> checkerboard", &plus_wf_gc16, &rg);
+        if (err == ESP_OK) {
+            vTaskDelay(pdMS_TO_TICKS(400));
+            s6_rect(c.target, S6_BOX_PX, S6_BOX_PY, S6_BOX_W, S6_BOX_H, 7);
+            err = show(&c, "4b GL16 box -> gray 7", &plus_wf_gl16, &rg);
+        }
+        if (err == ESP_OK) {
+            vTaskDelay(pdMS_TO_TICKS(400));
+            s6_copy_rect(c.target, page, S6_BOX_PX, S6_BOX_PY, S6_BOX_W, S6_BOX_H);
+            err = show(&c, "4c DU box -> page B", &plus_wf_du, &rg);
+        }
+        heap_caps_free(page);
+        if (err != ESP_OK) goto failed;
+        printf("%s", S6_QUESTIONS);
+        if (wait_key(&c, 5, "the page stays (rails off). Report Q1-Q3, THEN press volume + to clear to white (CLEAN)") < 0)
+            goto stopped;
+        memset(c.target, WHITE, img);
+        err = show(&c, "5 GC16 page -> white", &plus_wf_gc16, NULL);
+        if (err != ESP_OK) goto failed;
+        printf("\n=== S6 sequence complete (screen white). Refreshes outside the 10 %% duration bound: %u\n", s_dur_fail);
     } else {
         printf("%s", S5_QUESTIONS);
         if (wait_key(&c, 2, "test image (GC16 from white): the screen flashes, then shows squares and two panels") < 0)
@@ -369,3 +463,4 @@ out:
 
 int spike_s4_cmd(int argc, char **argv) { return run_stage(4, argc, argv); }
 int spike_s5_cmd(int argc, char **argv) { return run_stage(5, argc, argv); }
+int spike_s6_cmd(int argc, char **argv) { return run_stage(6, argc, argv); }

@@ -39,8 +39,11 @@ static struct {
 static void gen_lines(const plus_engine_cfg_t *c, uint8_t *out, size_t y0, size_t y1)
 {
     size_t lb = c->line_bytes;
-    for (size_t y = y0; y < y1; y++)
-        phase_line(out + y * lb, lb, c->glass + y * lb * 2, c->target + y * lb * 2, e.lut, 0, lb);
+    for (size_t y = y0; y < y1; y++) {
+        bool in = y >= c->region_y0 && y < c->region_y1;   // plus_engine_run normalised the region
+        phase_line(out + y * lb, lb, c->glass + y * lb * 2, c->target + y * lb * 2, e.lut, in ? c->region_col0 : 0,
+                   in ? c->region_col1 : 0);
+    }
 }
 
 static void worker(void *arg)
@@ -139,6 +142,12 @@ esp_err_t plus_engine_run(const plus_engine_cfg_t *cfg_in, plus_engine_stats_t *
     plus_engine_cfg_t cfg = *cfg_in;
     if (cfg.period_us < PLUS_ENGINE_MIN_PERIOD_US) cfg.period_us = PLUS_ENGINE_MIN_PERIOD_US;
     if (!cfg.phases || !cfg.wf) return ESP_ERR_INVALID_ARG;
+    if (cfg.region_y1 == 0) {
+        cfg.region_y0 = 0; cfg.region_y1 = cfg.lines; cfg.region_col0 = 0; cfg.region_col1 = cfg.line_bytes;
+    }
+    if (cfg.region_y1 > cfg.lines) cfg.region_y1 = cfg.lines;
+    if (cfg.region_col1 > cfg.line_bytes) cfg.region_col1 = cfg.line_bytes;
+    if (cfg.region_y0 >= cfg.region_y1 || cfg.region_col0 >= cfg.region_col1) return ESP_ERR_INVALID_ARG;
 
     if (!e.lut) {
         e.lut = heap_caps_malloc(PHASE_LUT_SIZE, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
