@@ -19,6 +19,7 @@
 #include "kiban/keys.h"
 #include "kiban/panel.h"
 #include "kiban/power.h"
+#include "guard.h"
 #include "panel_test.h"
 
 #define W 684
@@ -181,6 +182,7 @@ int poweroff_cmd(int argc, char **argv)
     }
     fflush(stdout);
     vTaskDelay(pdMS_TO_TICKS(100));
+    guard_note_poweroff();
     err = kiban_power_off(5000);
     printf("power off returned %s: the board is still powered\npoweroff end\n", esp_err_to_name(err));
     return 0;

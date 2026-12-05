@@ -12,13 +12,16 @@
 
 // TCA9555, port 0 (bit n = P0n). P00..P02 belong to the panel power (src/panel/plus_pins.h).
 #define KIBAN_IOEXP_P0_MOTOR     (1u << 3)   // high = on
-#define KIBAN_IOEXP_P0_AMP_EN    (1u << 4)   // not touched in round 1
+#define KIBAN_IOEXP_P0_AMP_EN    (1u << 4)   // high = amp on; set low only where it is still an input (cold boot)
 #define KIBAN_IOEXP_P0_CAM_SCR   (1u << 5)   // camera / screen rail: on if off, never off (design/005 §4.2)
 #define KIBAN_IOEXP_P0_PWR_GOOD  (1u << 7)   // input
-// TCA9555, port 1 (bit n = P1n): only P13 is ever written, by kiban_power_off() (design/005 §4.5).
+// TCA9555, port 1 (bit n = P1n). Written: P13 at every boot (low) and by kiban_power_off(); P12 / P14 only at a
+// cold boot, high, as the stock firmware (design/005 §4.2).
 #define KIBAN_IOEXP_P1_VOL_UP    (1u << 0)   // low = pressed
 #define KIBAN_IOEXP_P1_VOL_DOWN  (1u << 1)   // low = pressed
+#define KIBAN_IOEXP_P1_SHARED_RST (1u << 2)  // P12 touch / modem / camera reset, high = released; never pulled low
 #define KIBAN_IOEXP_P1_PWR_PULSE (1u << 3)   // power-off pulse line, idles LOW [source] VB/config.h:91
+#define KIBAN_IOEXP_P1_SHARED_PWR (1u << 4)  // P14 modem + BT + amp rail, high = on; never switched off
 #define KIBAN_IOEXP_P1_POWER     (1u << 7)   // low = pressed [measured] research/005
 
 // FT6336U touch controller.

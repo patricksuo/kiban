@@ -5,8 +5,11 @@
 #include "driver/gpio.h"
 #include "esp_check.h"
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "plus_pins.h"
+#include "plus_power.h"
 #include "ioexp_port.h"
 #include "kiban/charger.h"
 #include "kiban/ioexp.h"
@@ -16,9 +19,15 @@ static const char *TAG = "kiban.power";
 
 esp_err_t kiban_power_quiesce(void) { return ESP_OK; }   // amp and touch sleep are not ours yet (§3)
 
+// Motor off and the panel rails forced off (the caller may not own the panel: forcing is the abort path,
+// design/004 §4.4). Returns the first error; every step runs.
 esp_err_t kiban_power_prepare(void)
 {
-    return kiban_ioexp_port_update(0, KIBAN_IOEXP_P0_MOTOR, 0);
+    gpio_set_level(PLUS_PIN_XOE, 0);
+    uint8_t out0;
+    esp_err_t err = plus_pwr_force_off(&out0);
+    esp_err_t e2 = kiban_ioexp_port_update(0, KIBAN_IOEXP_P0_MOTOR, 0);
+    return err != ESP_OK ? err : e2;
 }
 
 esp_sleep_wakeup_cause_t kiban_power_light_sleep(const kiban_wake_cfg_t *w)
@@ -50,17 +59,25 @@ esp_sleep_wakeup_cause_t kiban_power_light_sleep(const kiban_wake_cfg_t *w)
 // read-modify-write: P12 and P14 keep the levels read back). design/005 §4.5.
 esp_err_t kiban_power_off(uint32_t max_ms)
 {
-    kiban_power_prepare();
+    esp_err_t err = kiban_power_prepare();
+    if (err != ESP_OK) ESP_LOGW(TAG, "power off: prepare %s", esp_err_to_name(err));
     ESP_RETURN_ON_ERROR(kiban_ioexp_port_update(1, KIBAN_IOEXP_P1_PWR_PULSE, 0), TAG, "P13 low");
     ESP_RETURN_ON_ERROR(kiban_ioexp_port_config(1, KIBAN_IOEXP_P1_PWR_PULSE, 0), TAG, "P13 output");
+    vTaskDelay(pdMS_TO_TICKS(100));   // a clean low before the first rising edge
     ESP_LOGW(TAG, "power off: pulsing P13 for up to %lu ms", (unsigned long)max_ms);
-    for (uint32_t t = 0; t < max_ms; t += 200) {
-        kiban_ioexp_port_update(1, KIBAN_IOEXP_P1_PWR_PULSE, KIBAN_IOEXP_P1_PWR_PULSE);
+    const int64_t end = esp_timer_get_time() + (int64_t)max_ms * 1000;   // bounded by time, not by loop count
+    unsigned fails = 0;
+    while (esp_timer_get_time() < end) {
+        fails += kiban_ioexp_port_update(1, KIBAN_IOEXP_P1_PWR_PULSE, KIBAN_IOEXP_P1_PWR_PULSE) != ESP_OK;
         vTaskDelay(pdMS_TO_TICKS(100));
-        kiban_ioexp_port_update(1, KIBAN_IOEXP_P1_PWR_PULSE, 0);
+        fails += kiban_ioexp_port_update(1, KIBAN_IOEXP_P1_PWR_PULSE, 0) != ESP_OK;
         vTaskDelay(pdMS_TO_TICKS(100));
     }
-    ESP_LOGW(TAG, "power off: still running after %lu ms (external power present?)", (unsigned long)max_ms);
+    // Still powered: P13 must end low (its idle level). Retry the low write a few times.
+    for (int i = 0; i < 5 && kiban_ioexp_port_update(1, KIBAN_IOEXP_P1_PWR_PULSE, 0) != ESP_OK; i++)
+        vTaskDelay(pdMS_TO_TICKS(20));
+    ESP_LOGW(TAG, "power off: still running after %lu ms (external power present?), %u failed writes",
+             (unsigned long)max_ms, fails);
     return ESP_ERR_TIMEOUT;
 }
 

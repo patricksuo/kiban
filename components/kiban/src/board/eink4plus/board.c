@@ -1,7 +1,7 @@
 // E-Ink 4 Plus (ESP32-S31) bring-up, design/005 §4.1. Writes only: the panel bus GPIOs (safe levels), GPIO36 (USB
-// routing, high), and TCA9555 port 0 bits P00..P03 (panel power off, motor off) and P05 (camera / screen rail: on if
-// off, never off). Port 1 (P12 shared reset, P13 power-off pulses, P14 shared rail), P04 and the charger are not
-// written.
+// routing, high), TCA9555 port 0 P00..P03 (panel power off, motor off), P04 low and P05 on where they are still
+// inputs (cold boot), port 1 P13 low at every boot and P12 / P14 high where still inputs (cold boot), as the stock
+// firmware sets them. Nothing is ever switched off except the panel rails and the motor; the charger is not written.
 #include "kiban/board.h"
 
 #include "driver/gpio.h"
@@ -106,14 +106,35 @@ esp_err_t kiban_board_init(const kiban_board_cfg_t *cfg)
     const bool cam_scr_on = !(conf_lo & KIBAN_IOEXP_P0_CAM_SCR) && (out_lo & KIBAN_IOEXP_P0_CAM_SCR);
     if (!cam_scr_on)
         ESP_RETURN_ON_ERROR(kiban_ioexp_port_update(0, KIBAN_IOEXP_P0_CAM_SCR, KIBAN_IOEXP_P0_CAM_SCR), TAG, "P05 level");
-    // P00..P03 and P05 outputs (a cold boot leaves every expander pin an input); P04, P06, P07 keep their direction.
-    const uint8_t dir_mask = PLUS_TCA_CTRL_MASK | KIBAN_IOEXP_P0_MOTOR | KIBAN_IOEXP_P0_CAM_SCR;
+    // P04 (amp enable) low before anything can power the amp: after a real power cut the TCA9555 comes up with
+    // every pin an input pulled high by its internal 100 kOhm pull-ups (datasheet), i.e. the amp enabled.
+    if (conf_lo & KIBAN_IOEXP_P0_AMP_EN)
+        ESP_RETURN_ON_ERROR(kiban_ioexp_port_update(0, KIBAN_IOEXP_P0_AMP_EN, 0), TAG, "P04 low");
+    // P00..P05 outputs (a cold boot leaves every expander pin an input); P06, P07 keep their direction.
+    const uint8_t dir_mask = PLUS_TCA_CTRL_MASK | KIBAN_IOEXP_P0_MOTOR | KIBAN_IOEXP_P0_AMP_EN | KIBAN_IOEXP_P0_CAM_SCR;
     if (conf_lo & dir_mask)
         ESP_RETURN_ON_ERROR(kiban_ioexp_port_config(0, dir_mask, 0), TAG, "port 0 directions");
-    if (!cam_scr_on) {
-        ESP_LOGW(TAG, "camera / screen rail (P05) was off: turned on, %d ms settle", KIBAN_RAIL_SETTLE_MS);
+
+    // Port 1 as the stock firmware sets it at boot (output 0x14xx, config 0xe3xx: research/005), latch before
+    // direction (design/005 §4.2):
+    //  - P13 (power-off pulse line, idles LOW) low and an output at EVERY boot: after a power cut it is an input
+    //    pulled high; after a reset in the middle of kiban_power_off() it may be an output left high.
+    //  - P12 (touch / modem / camera reset, high = released) and P14 (modem + BT + amp rail) high, only where they
+    //    are still inputs (after a power cut); an output keeps its level.
+    const uint8_t out_hi = (uint8_t)(latch >> 8), conf_hi = (uint8_t)(conf >> 8);
+    ESP_RETURN_ON_ERROR(kiban_ioexp_port_update(1, KIBAN_IOEXP_P1_PWR_PULSE, 0), TAG, "P13 low");
+    const uint8_t cold1 = conf_hi & (KIBAN_IOEXP_P1_SHARED_RST | KIBAN_IOEXP_P1_SHARED_PWR);
+    if (cold1) ESP_RETURN_ON_ERROR(kiban_ioexp_port_update(1, cold1, cold1), TAG, "P12/P14 high");
+    if (conf_hi & (KIBAN_IOEXP_P1_PWR_PULSE | cold1))
+        ESP_RETURN_ON_ERROR(kiban_ioexp_port_config(1, KIBAN_IOEXP_P1_PWR_PULSE | cold1, 0), TAG, "port 1 directions");
+    if (cold1 || !cam_scr_on) {
+        ESP_LOGW(TAG, "rails turned on (P05 %s, P12/P14 0x%02x; port 1 was out 0x%02x conf 0x%02x): %d ms settle",
+                 cam_scr_on ? "was on" : "was off", cold1, out_hi, conf_hi, KIBAN_RAIL_SETTLE_MS);
         vTaskDelay(pdMS_TO_TICKS(KIBAN_RAIL_SETTLE_MS));
     }
+    // Clear an interrupt left by the power-on or the direction changes (the TCA9555 clears INT on an input read).
+    uint8_t in[2];
+    kiban_ioexp_read_regs(KIBAN_IOEXP_REG_INPUT, in, 2);
 
     // 6. Expander INT: open drain from the TCA9555, keep a pull-up.
     const gpio_config_t intr = {.pin_bit_mask = 1ULL << KIBAN_PIN_IOEXP_INT, .mode = GPIO_MODE_INPUT,

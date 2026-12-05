@@ -29,6 +29,7 @@
 #include "kiban/keys.h"
 #include "kiban/power.h"
 #include "kiban/touch.h"
+#include "guard.h"
 #include "panel_test.h"
 
 #define PIN_IOEXP_INT  2
@@ -88,38 +89,6 @@ static int cmd_info(int argc, char **argv)
     return 0;
 }
 
-// Power-cut evidence (design/005 §4.5): RTC memory keeps this across resets but not across a power cut. A boot that
-// finds no magic followed a power cut (or the first flash); it records the expander state seen before init, which
-// is the TCA9555 power-on default (output 0xffff, config 0xffff) only if the expander lost power too.
-#define BOOTREC_MAGIC 0x504C5553u
-static RTC_NOINIT_ATTR struct {
-    uint32_t magic, boots;
-    int first_reason;
-    uint16_t first_out, first_conf;
-} s_bootrec;
-
-static void bootrec_update(void)
-{
-    const kiban_board_boot_info_t b = kiban_board_boot_info();
-    if (s_bootrec.magic != BOOTREC_MAGIC) {
-        s_bootrec.magic = BOOTREC_MAGIC;
-        s_bootrec.boots = 0;
-        s_bootrec.first_reason = b.reset_reason;
-        s_bootrec.first_out = b.ioexp_output;
-        s_bootrec.first_conf = b.ioexp_config;
-    }
-    s_bootrec.boots++;
-}
-
-static void bootrec_print(void)
-{
-    printf("boots since the last power cut: %lu; that first boot: reset reason %d, expander before init output 0x%04x"
-           " config 0x%04x%s\n", (unsigned long)s_bootrec.boots, s_bootrec.first_reason, s_bootrec.first_out,
-           s_bootrec.first_conf,
-           s_bootrec.first_out == 0xffff && s_bootrec.first_conf == 0xffff ? " (expander power-on default: it lost power)"
-                                                                           : "");
-}
-
 static int cmd_board(int argc, char **argv)
 {
     (void)argc; (void)argv;
@@ -133,7 +102,7 @@ static int cmd_board(int argc, char **argv)
            b.ioexp_valid ? "valid" : "not read", b.reset_reason);
     printf("usb on esp: %s (%s), vbus: %s (%s)\n", usb ? "yes" : "no", esp_err_to_name(ue), vbus ? "yes" : "no",
            esp_err_to_name(ve));
-    bootrec_print();
+    guard_print();
     return 0;
 }
 
@@ -362,9 +331,10 @@ void app_main(void)
     esp_err_t err = kiban_board_init(NULL);
     if (err != ESP_OK) ESP_LOGE(TAG, "board init: %s", esp_err_to_name(err));
     s_bus = kiban_board_i2c();
-    bootrec_update();
-    bootrec_print();
+    guard_record_boot();
+    guard_print();
     if (err == ESP_OK) kiban_haptic_pulse(300);   // felt at every boot: shows a power-on by the POWER key
+    guard_start();                                // TOP tap ping, VOL- + TOP 3 s -> stock, POWER 3 s -> off
     gpio_config_t in = {.pin_bit_mask = 1ULL << PIN_TOUCH_INT, .mode = GPIO_MODE_INPUT};
     gpio_config(&in);
 

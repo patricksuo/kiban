@@ -1,0 +1,148 @@
+// Key escapes and boot evidence for probe_s31 (design/005 §4.5). A background task watches the keys with raw reads
+// (it never calls kiban_keys_*, which the console commands own):
+//   - TOP short press: alive ping. 1 buzz = no VBUS, 2 buzzes = VBUS (kiban_power_usb_poll).
+//   - VOL- + TOP held 3 s: 2 long buzzes, boot partition = ota_0 (stock), restart. Needs no USB.
+//   - POWER held 3 s, only after POWER was seen released since boot (the power-on press is not a shutdown):
+//     3 short buzzes, then kiban_power_off(5000). With external power it returns: 1 long buzz.
+// Boot evidence: an RTC_NOINIT ring of the last 8 boots (reset reason, expander output / config before init, whether
+// RTC memory still held the magic, i.e. survived since the previous boot). RTC memory is lost on a power cut; note
+// that the stock app (ota_0) uses the same RTC area, so a stock boot in between erases the ring.
+#include "guard.h"
+
+#include <stdio.h>
+
+#include "driver/gpio.h"
+#include "esp_attr.h"
+#include "esp_log.h"
+#include "esp_ota_ops.h"
+#include "esp_system.h"
+#include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "kiban/board.h"
+#include "kiban/haptic.h"
+#include "kiban/ioexp.h"
+#include "kiban/power.h"
+
+#define TOP_GPIO 61
+#define BIT_VOL_DOWN (1u << 9)    // P11
+#define BIT_POWER (1u << 15)      // P17
+#define HOLD_MS 3000
+#define TAP_MAX_MS 1000
+#define RING 8
+#define MAGIC 0x504C5553u
+
+static const char *TAG = "guard";
+
+typedef struct {
+    int16_t reason;
+    uint16_t out, conf;
+    uint8_t valid, magic_held;
+} boot_t;
+
+static RTC_NOINIT_ATTR struct {
+    uint32_t magic;
+    uint32_t boots;           // boots recorded since the ring was created
+    uint32_t poweroffs;       // kiban_power_off() calls since the ring was created
+    boot_t b[RING];
+} s_rec;
+
+void guard_record_boot(void)
+{
+    const kiban_board_boot_info_t bi = kiban_board_boot_info();
+    const bool held = s_rec.magic == MAGIC;
+    if (!held) {
+        s_rec.magic = MAGIC;
+        s_rec.boots = 0;
+        s_rec.poweroffs = 0;
+    }
+    s_rec.b[s_rec.boots % RING] = (boot_t){.reason = (int16_t)bi.reset_reason, .out = bi.ioexp_output,
+                                          .conf = bi.ioexp_config, .valid = bi.ioexp_valid, .magic_held = held};
+    s_rec.boots++;
+}
+
+void guard_print(void)
+{
+    printf("boot ring: %lu boots, %lu power-off calls recorded since the ring was created (newest first)\n",
+           (unsigned long)s_rec.boots, (unsigned long)s_rec.poweroffs);
+    for (uint32_t k = 0; k < RING && k < s_rec.boots; k++) {
+        const boot_t *b = &s_rec.b[(s_rec.boots - 1 - k) % RING];
+        const bool por = b->valid && b->out == 0xffff && b->conf == 0xffff;
+        printf("  boot -%lu: reset reason %d, expander before init %s0x%04x / 0x%04x%s, RTC memory %s\n",
+               (unsigned long)k, b->reason, b->valid ? "" : "(not read) ", b->out, b->conf,
+               por ? " = power-on default (the expander lost power)" : "",
+               b->magic_held ? "kept from the previous boot" : "lost (power cut, or first boot of this image)");
+    }
+}
+
+void guard_note_poweroff(void) { s_rec.poweroffs++; }
+
+static void buzz(int n, int ms)
+{
+    for (int i = 0; i < n; i++) {
+        kiban_haptic_pulse((uint32_t)ms);
+        vTaskDelay(pdMS_TO_TICKS(150));
+    }
+}
+
+static void guard_task(void *arg)
+{
+    (void)arg;
+    bool power_armed = false;         // POWER seen released since boot
+    int64_t power_down_at = 0, combo_at = 0, top_at = 0;
+    bool top_was = false, combo_fired = false, top_spoiled = false;
+    for (;;) {
+        vTaskDelay(pdMS_TO_TICKS(20));
+        uint16_t in;
+        if (kiban_ioexp_read16(KIBAN_IOEXP_REG_INPUT, &in) != ESP_OK) continue;
+        const int64_t now = esp_timer_get_time();
+        const bool power = !(in & BIT_POWER), vold = !(in & BIT_VOL_DOWN), top = gpio_get_level(TOP_GPIO) == 0;
+
+        // POWER held 3 s -> power-off.
+        if (!power) { power_armed = true; power_down_at = 0; }
+        else if (power_armed) {
+            if (!power_down_at) power_down_at = now;
+            else if (now - power_down_at >= HOLD_MS * 1000LL) {
+                ESP_LOGW(TAG, "POWER held: power off");
+                buzz(3, 60);
+                guard_note_poweroff();
+                kiban_power_off(5000);
+                buzz(1, 400);            // still powered (USB)
+                power_armed = false;     // wait for a release before the next one
+                power_down_at = 0;
+            }
+        }
+
+        // VOL- + TOP held 3 s -> stock.
+        if (vold && top) {
+            top_spoiled = true;
+            if (!combo_at) combo_at = now;
+            else if (!combo_fired && now - combo_at >= HOLD_MS * 1000LL) {
+                combo_fired = true;
+                const esp_partition_t *p = esp_partition_find_first(ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_APP_OTA_0, NULL);
+                esp_err_t err = p ? esp_ota_set_boot_partition(p) : ESP_ERR_NOT_FOUND;
+                ESP_LOGW(TAG, "VOL- + TOP held: boot partition ota_0: %s, restarting", esp_err_to_name(err));
+                buzz(2, 400);
+                if (err == ESP_OK) esp_restart();
+            }
+        } else {
+            combo_at = 0;
+            combo_fired = false;
+        }
+
+        // TOP tap (pressed and released within 1 s, VOL- not involved) -> alive / VBUS ping.
+        if (top && !top_was) { top_at = now; top_spoiled = vold; }
+        if (!top && top_was && !top_spoiled && now - top_at < TAP_MAX_MS * 1000LL) {
+            bool vbus = false;
+            esp_err_t err = kiban_power_usb_poll(&vbus);
+            ESP_LOGI(TAG, "TOP tap: vbus %s (%s)", vbus ? "yes" : "no", esp_err_to_name(err));
+            buzz(err == ESP_OK && vbus ? 2 : 1, 80);
+        }
+        top_was = top;
+    }
+}
+
+void guard_start(void)
+{
+    xTaskCreate(guard_task, "guard", 4096, NULL, 5, NULL);
+}
