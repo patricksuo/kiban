@@ -73,7 +73,8 @@ esp_err_t kiban_power_off(uint32_t max_ms)
     const int64_t end = esp_timer_get_time() + (int64_t)max_ms * 1000;   // bounded by time, not by loop count
     unsigned fails = 0;
     while (esp_timer_get_time() < end) {
-        fails += kiban_ioexp_port_update(1, KIBAN_IOEXP_P1_PWR_PULSE, KIBAN_IOEXP_P1_PWR_PULSE) != ESP_OK;
+        fails += kiban_ioexp_port_update_as(IOEXP_OWNER_POWEROFF, 1, KIBAN_IOEXP_P1_PWR_PULSE,
+                                            KIBAN_IOEXP_P1_PWR_PULSE) != ESP_OK;
         vTaskDelay(pdMS_TO_TICKS(100));
         fails += kiban_ioexp_port_update(1, KIBAN_IOEXP_P1_PWR_PULSE, 0) != ESP_OK;
         vTaskDelay(pdMS_TO_TICKS(100));

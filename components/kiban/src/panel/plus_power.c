@@ -16,6 +16,7 @@
 #include "freertos/task.h"
 #include "soc/gpio_sig_map.h"
 
+#include "i2c_dev.h"
 #include "ioexp_port.h"
 #include "plus_pins.h"
 
@@ -73,9 +74,9 @@ esp_err_t plus_tca_snapshot(plus_tca_snap_t *s)
 
 esp_err_t plus_tca_ctrl(uint8_t mask, uint8_t value)
 {
-    // One byte to output port 0 under ioexp.c's lock; on a failed read the last known port value is used
-    // (so a power-down still drives the lines low), never a guess.
-    return kiban_ioexp_port_update(0, (uint8_t)(mask & PLUS_TCA_CTRL_MASK), value);
+    // One byte to output port 0 from ioexp.c's shadow (never from a read-back), as the panel power: the only owner
+    // allowed to change P00..P02 (ioexp.c guards).
+    return kiban_ioexp_port_update_as(IOEXP_OWNER_PANEL, 0, (uint8_t)(mask & PLUS_TCA_CTRL_MASK), value);
 }
 
 esp_err_t plus_tca_pg(bool *pg)
@@ -92,6 +93,16 @@ esp_err_t plus_tca_motor(bool on)
     return kiban_ioexp_port_update(0, PLUS_TCA_MOTOR, on ? PLUS_TCA_MOTOR : 0);
 }
 
+esp_err_t plus_tps_asleep(bool *asleep)
+{
+    uint8_t out0, in0;
+    esp_err_t err = tca_rd(TCA_OUT0, &out0, 1);
+    if (err == ESP_OK) err = tca_rd(TCA_IN0, &in0, 1);
+    if (err != ESP_OK) return err;
+    *asleep = !(out0 & PLUS_TCA_CTRL_MASK) && (in0 & PLUS_TCA_PWR_GOOD);
+    return ESP_OK;
+}
+
 esp_err_t plus_tca_in1(uint8_t *v)
 {
     return tca_rd(TCA_IN0 + 1, v, 1);
@@ -99,7 +110,7 @@ esp_err_t plus_tca_in1(uint8_t *v)
 
 esp_err_t plus_tps_rd(uint8_t reg, uint8_t *v)
 {
-    return i2c_master_transmit_receive(s_tps, &reg, 1, v, 1, XFER_MS);
+    return kiban_i2c_xfer(s_tps, &reg, 1, v, 1, XFER_MS);
 }
 
 esp_err_t plus_tps_wr(uint8_t reg, uint8_t v)
@@ -115,7 +126,7 @@ esp_err_t plus_tps_wr(uint8_t reg, uint8_t v)
     }
     if (!ok) return ESP_ERR_NOT_ALLOWED;
     uint8_t b[2] = {reg, v};
-    return i2c_master_transmit(s_tps, b, 2, XFER_MS);
+    return kiban_i2c_xfer(s_tps, b, 2, NULL, 0, XFER_MS);
 }
 
 // Power-up path wrappers: an armed injection makes every transfer of that step fail once the step is reached.
@@ -271,11 +282,14 @@ esp_err_t plus_pwr_down(plus_pwr_down_report_t *r)
         plus_pwr_force_off(NULL);   // one more attempt at all three lines
     }
     if (tca_rd(TCA_OUT0, &r->out0, 1) != ESP_OK && !r->err) r->err = ESP_FAIL;
-    // Read back that the TPS went to SLEEP (it stops answering on I2C, DS §8.4.1), bounded.
+    // Read back that the TPS went to SLEEP, bounded: with WAKEUP low, P07 (PWR_GOOD, open drain) reads 1 only while
+    // the TPS sleeps; in STANDBY it is driven low [measured] research/005. No I2C transfer to a chip that may not
+    // answer (a NACKed transfer is what leaves IDF 6.1.1's i2c_master in a stale read state, i2c_dev.h).
     if (!(r->out0 & PLUS_TCA_CTRL_MASK)) {
         int64_t ts = esp_timer_get_time();
         for (;;) {
-            if (i2c_master_probe(s_bus, PLUS_I2C_TPS, 20) != ESP_OK) {
+            bool asleep = false;
+            if (plus_tps_asleep(&asleep) == ESP_OK && asleep) {
                 r->tps_asleep = true;
                 r->sleep_us = (uint32_t)(esp_timer_get_time() - ts);
                 break;

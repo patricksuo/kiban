@@ -86,11 +86,11 @@ esp_err_t kiban_board_init(const kiban_board_cfg_t *cfg)
         ESP_RETURN_ON_ERROR(i2c_new_master_bus(&bus_cfg, &s_bus), TAG, "i2c bus");
     }
 
-    // 4. Expander, then its state before any write (boot info).
+    // 4. Expander, then its state before any write (boot info). The verified read also loads the shadow every later
+    //    port write starts from (design/005 §8).
     ESP_RETURN_ON_ERROR(kiban_ioexp_init(s_bus, cfg->expander_wait_ms), TAG, "expander");
     uint16_t latch, conf;
-    ESP_RETURN_ON_ERROR(kiban_ioexp_read16(KIBAN_IOEXP_REG_OUTPUT, &latch), TAG, "latch");
-    ESP_RETURN_ON_ERROR(kiban_ioexp_read16(KIBAN_IOEXP_REG_CONFIG, &conf), TAG, "config");
+    ESP_RETURN_ON_ERROR(kiban_ioexp_shadow_load(&latch, &conf), TAG, "expander state");
     ESP_LOGI(TAG, "expander before init: output=0x%04x config=0x%04x", latch, conf);
     s_boot = (kiban_board_boot_info_t){.reset_reason = (int)esp_reset_reason(), .ioexp_output = latch,
                                        .ioexp_config = conf, .ioexp_valid = true};

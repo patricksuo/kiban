@@ -35,6 +35,9 @@ esp_err_t plus_tca_pg(bool *pg);
 esp_err_t plus_tca_motor(bool on);
 // TCA input port 1 (P10 volume +, P11 volume -, both low while pressed).
 esp_err_t plus_tca_in1(uint8_t *v);
+// The TPS65185 sleeps: P00..P02 low on the TCA latch and P07 (PWR_GOOD, open drain) high, which it reads only while
+// the TPS sleeps [measured] research/005. TCA reads only, no transfer to the TPS.
+esp_err_t plus_tps_asleep(bool *asleep);
 
 esp_err_t plus_tps_rd(uint8_t reg, uint8_t *v);
 // Whitelisted writes only: ENABLE 0x01 = 0x3F, VCOM1 0x03, VCOM2 0x04 with bits 7..1 clear, UPSEQ0/1 0x09/0x0A,
@@ -70,8 +73,8 @@ typedef struct {
     uint8_t pg_reg_first;      // PG register right after P07 fell
     uint8_t int1, int2;        // read once after the rails are down (reading clears them, DS §8.3.10)
     uint8_t out0;              // TCA output port 0 read back after WAKEUP low
-    bool tps_asleep;           // the TPS stopped answering on I2C after WAKEUP low (bounded wait, 1 s)
-    uint32_t sleep_us;         // WAKEUP low -> no answer
+    bool tps_asleep;           // the TPS reached SLEEP after WAKEUP low: P07 reads 1 with P00..P02 low (bounded, 1 s)
+    uint32_t sleep_us;         // WAKEUP low -> P07 high
 } plus_pwr_down_report_t;
 
 typedef struct {
