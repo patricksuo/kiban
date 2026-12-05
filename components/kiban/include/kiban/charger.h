@@ -6,6 +6,8 @@
 //  - Charge current 480 mA (vendor 960 mA); charge termination enabled (vendor left it off).
 //  - Fail closed: if the policy cannot be applied and verified, charging is left disabled.
 // Writes happen only with charging disabled (VREG writes are ignored otherwise [measured]).
+// E-Ink 4 Plus: read only (design/005 §4.3). kiban_charger_apply() and kiban_charger_set_enabled() return
+// ESP_ERR_NOT_SUPPORTED without any I2C traffic; charging runs under the settings the stock firmware left.
 #pragma once
 
 #include <stdbool.h>

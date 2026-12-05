@@ -28,7 +28,7 @@ esp_err_t kiban_touch_init(void)
         const i2c_device_config_t cfg = {
             .dev_addr_length = I2C_ADDR_BIT_LEN_7,
             .device_address = KIBAN_TOUCH_ADDR,
-            .scl_speed_hz = 400000,
+            .scl_speed_hz = kiban_board_i2c_hz(),
         };
         ESP_RETURN_ON_ERROR(i2c_master_bus_add_device(bus, &cfg, &s_dev), TAG, "add device");
     }

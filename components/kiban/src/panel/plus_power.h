@@ -5,6 +5,7 @@
 //   - TCA9555: only output port 0 bits P00 VCOM_CTRL, P01 PWRUP, P02 WAKEUP change (and P03, the motor, through
 //     plus_tca_motor for test prompts) (read-modify-write of
 //     register 0x02, one data byte, so port 1 is never written). No configuration register writes.
+//     All expander access goes through ioexp.c, the expander's only owner (ioexp_port.h, design/005 §2.2).
 //   - TPS65185: writes are whitelisted (plus_tps_wr). VCOM2 (0x04) bits 7..1 are never set: bit 6 PROG commits
 //     VCOM to nonvolatile memory, bit 7 ACQ starts a kick-back measurement, bit 5 HiZ floats VCOM (DS §8.6.5,
 //     §8.3.7.2). No other register that the datasheet ties to nonvolatile memory exists (DS §8.6).
@@ -21,8 +22,8 @@ typedef struct {
     uint8_t in0, in1, out0, out1, cfg0, cfg1;
 } plus_tca_snap_t;
 
-// Adds the TCA9555 and TPS65185 device handles (100 kHz) and the rail guard timer; registers a shutdown handler
-// that forces the TPS control lines low on esp_restart(). Does not write anything.
+// Requires kiban_ioexp_init(). Adds the TPS65185 device handle (100 kHz) and the rail guard timer; registers a
+// shutdown handler that forces the TPS control lines low on esp_restart(). Does not write anything.
 esp_err_t plus_pwr_init(i2c_master_bus_handle_t bus);
 
 esp_err_t plus_tca_snapshot(plus_tca_snap_t *s);

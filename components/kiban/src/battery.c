@@ -8,6 +8,7 @@ static bool s_temp_blocked;
 
 static void temperature_gate(int16_t t, bool *blocked)
 {
+    *blocked = s_temp_blocked;
     if (!kiban_charger_policy_ok()) return;   // charging is not ours to enable
     const bool too_cold = t < KIBAN_CHARGE_TEMP_MIN_C_X10, too_hot = t > KIBAN_CHARGE_TEMP_MAX_C_X10;
     if (!s_temp_blocked && (too_cold || too_hot)) {

@@ -5,9 +5,18 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "i2c_dev.h"
+#include "sdkconfig.h"
 
 static const char *TAG = "kiban.charger";
 #define A KIBAN_CHARGER_ADDR
+
+// The Plus charger is read only until its cell's rated charge voltage is known (design/005 §4.3): every write path
+// ends in wr1(), which refuses there without touching the bus, and apply / set_enabled refuse up front.
+#if CONFIG_KIBAN_BOARD_EINK4
+#define CHARGER_WRITABLE 1
+#else
+#define CHARGER_WRITABLE 0
+#endif
 
 // 0x16: bit5 EN_CHG, bit4 EN_HIZ, bits1:0 WDT (cx25601n.cc:37,356-357,387). 0x14 bit2 EN_TERM (:145-146).
 #define R16_EN_CHG 0x20
@@ -16,17 +25,29 @@ static const char *TAG = "kiban.charger";
 #define R14_EN_TERM 0x04
 
 static SemaphoreHandle_t s_lock;
+static portMUX_TYPE s_init_mux = portMUX_INITIALIZER_UNLOCKED;
 static bool s_policy_ok;
 
 static void lock(void)
 {
-    if (!s_lock) s_lock = xSemaphoreCreateMutex();   // first use happens in board init (single task)
+    // Created on first use from whichever task gets here first (on the Plus board init does not touch the charger).
+    if (!s_lock) {
+        SemaphoreHandle_t m = xSemaphoreCreateMutex();
+        portENTER_CRITICAL(&s_init_mux);
+        if (!s_lock) { s_lock = m; m = NULL; }
+        portEXIT_CRITICAL(&s_init_mux);
+        if (m) vSemaphoreDelete(m);
+    }
     xSemaphoreTake(s_lock, portMAX_DELAY);
 }
 static void unlock(void) { xSemaphoreGive(s_lock); }
 
 static esp_err_t rd1(uint8_t reg, uint8_t *v) { return kiban_i2c_rd(A, reg, v, 1); }
-static esp_err_t wr1(uint8_t reg, uint8_t v) { return kiban_i2c_wr(A, reg, v); }
+static esp_err_t wr1(uint8_t reg, uint8_t v)
+{
+    if (!CHARGER_WRITABLE) return ESP_ERR_NOT_SUPPORTED;
+    return kiban_i2c_wr(A, reg, v);
+}
 
 static uint32_t dec_vreg(uint8_t r4, uint8_t r5) { return (uint32_t)(((r4 >> 3) & 0x1F) | ((r5 & 0x0F) << 5)) * 10; }
 static uint32_t dec_ichg(uint8_t r2, uint8_t r3) { return (uint32_t)(((r2 >> 6) & 0x03) | ((r3 & 0x0F) << 2)) * 80; }
@@ -96,6 +117,7 @@ static esp_err_t disable_locked(uint8_t r16)
 
 esp_err_t kiban_charger_apply(const kiban_charge_policy_t *p)
 {
+    if (!CHARGER_WRITABLE) return ESP_ERR_NOT_SUPPORTED;   // no I2C at all (design/005 §4.3)
     ESP_RETURN_ON_FALSE(p && p->vreg_mv >= KIBAN_CHARGER_VREG_MIN_MV && p->vreg_mv <= KIBAN_CHARGER_VREG_CAP_MV &&
                             p->ichg_ma >= KIBAN_CHARGER_ICHG_STEP && p->ichg_ma <= KIBAN_CHARGER_ICHG_MAX_MA,
                         ESP_ERR_INVALID_ARG, TAG, "policy out of range");
@@ -156,6 +178,7 @@ esp_err_t kiban_charger_apply(const kiban_charge_policy_t *p)
 
 esp_err_t kiban_charger_set_enabled(bool on)
 {
+    if (!CHARGER_WRITABLE) return ESP_ERR_NOT_SUPPORTED;   // no I2C at all (design/005 §4.3)
     ESP_RETURN_ON_FALSE(!on || s_policy_ok, ESP_ERR_INVALID_STATE, TAG, "policy not applied; refusing to enable");
     uint8_t r16;
     lock();

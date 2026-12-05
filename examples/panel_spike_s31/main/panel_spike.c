@@ -23,6 +23,7 @@
 #include "riscv/csr.h"
 #include "soc/soc.h"
 
+#include "kiban/ioexp.h"
 #include "plus_pins.h"
 #include "plus_power.h"
 #include "spike_s3.h"
@@ -34,6 +35,8 @@
 
 static i2c_master_bus_handle_t s_bus;
 i2c_master_bus_handle_t spike_bus(void) { return s_bus; }
+// kiban's ioexp.c (the expander's only owner, compiled into this spike) asks the board for the bus speed.
+uint32_t kiban_board_i2c_hz(void) { return 100000; }
 
 // What the board looked like before this app wrote anything (design/004 §4.4: does the TCA keep its outputs
 // across an ESP reset?).
@@ -370,6 +373,7 @@ void app_main(void)
     i2c_master_bus_config_t bc = {.i2c_port = 0, .sda_io_num = PIN_SDA, .scl_io_num = PIN_SCL,
                                   .clk_source = I2C_CLK_SRC_DEFAULT, .glitch_ignore_cnt = 7};
     ESP_ERROR_CHECK(i2c_new_master_bus(&bc, &s_bus));
+    ESP_ERROR_CHECK(kiban_ioexp_init(s_bus, 3000));   // read only (configuration register)
     ESP_ERROR_CHECK(plus_pwr_init(s_bus));
 
     // Snapshot before any write, then PWRUP and VCOM_CTRL low, then WAKEUP low (design/004 §4.4).

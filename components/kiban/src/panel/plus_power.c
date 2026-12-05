@@ -16,9 +16,10 @@
 #include "freertos/task.h"
 #include "soc/gpio_sig_map.h"
 
+#include "ioexp_port.h"
 #include "plus_pins.h"
 
-// TCA9555 registers (pairs: port 0, port 1).
+// TCA9555 registers (pairs: port 0, port 1). The expander is reached only through ioexp.c (ioexp_port.h).
 #define TCA_IN0  0x00
 #define TCA_OUT0 0x02
 #define TCA_CFG0 0x06
@@ -45,10 +46,8 @@
 #define DOWN_LOCK_MS       2000
 #define SLEEP_BOUND_US     1000000
 
-static i2c_master_dev_handle_t s_tca, s_tps;
+static i2c_master_dev_handle_t s_tps;
 static i2c_master_bus_handle_t s_bus;
-static uint8_t s_out0_shadow;     // last output port 0 value read or written
-static bool s_out0_valid;
 static SemaphoreHandle_t s_lock;  // serialises up/down (the guard timer may power down from its own task)
 static esp_timer_handle_t s_guard;
 static int s_inject_step;         // one-shot injected I2C failure, power-up path only
@@ -56,13 +55,7 @@ static int s_cur_step;
 
 static esp_err_t tca_rd(uint8_t reg, uint8_t *v, size_t n)
 {
-    return i2c_master_transmit_receive(s_tca, &reg, 1, v, n, XFER_MS);
-}
-
-static esp_err_t tca_wr1(uint8_t reg, uint8_t v)
-{
-    uint8_t b[2] = {reg, v};
-    return i2c_master_transmit(s_tca, b, 2, XFER_MS);
+    return kiban_ioexp_read_regs(reg, v, n);
 }
 
 esp_err_t plus_tca_snapshot(plus_tca_snap_t *s)
@@ -80,19 +73,9 @@ esp_err_t plus_tca_snapshot(plus_tca_snap_t *s)
 
 esp_err_t plus_tca_ctrl(uint8_t mask, uint8_t value)
 {
-    mask &= PLUS_TCA_CTRL_MASK;
-    uint8_t cur;
-    esp_err_t rerr = tca_rd(TCA_OUT0, &cur, 1);
-    if (rerr == ESP_OK) {
-        s_out0_shadow = cur;
-        s_out0_valid = true;
-    } else if (!s_out0_valid) {
-        return rerr;   // no known value for P03..P07: do not guess them
-    }
-    uint8_t v = (uint8_t)((s_out0_shadow & ~mask) | (value & mask));
-    esp_err_t err = tca_wr1(TCA_OUT0, v);
-    if (err == ESP_OK) s_out0_shadow = v;
-    return err != ESP_OK ? err : rerr;
+    // One byte to output port 0 under ioexp.c's lock; on a failed read the last known port value is used
+    // (so a power-down still drives the lines low), never a guess.
+    return kiban_ioexp_port_update(0, (uint8_t)(mask & PLUS_TCA_CTRL_MASK), value);
 }
 
 esp_err_t plus_tca_pg(bool *pg)
@@ -106,13 +89,7 @@ esp_err_t plus_tca_pg(bool *pg)
 esp_err_t plus_tca_motor(bool on)
 {
     // Same read-modify-write of output port 0 as plus_tca_ctrl, restricted to P03.
-    uint8_t cur;
-    esp_err_t err = tca_rd(TCA_OUT0, &cur, 1);
-    if (err != ESP_OK) return err;
-    uint8_t v = (uint8_t)(on ? (cur | PLUS_TCA_MOTOR) : (cur & ~PLUS_TCA_MOTOR));
-    err = tca_wr1(TCA_OUT0, v);
-    if (err == ESP_OK) { s_out0_shadow = v; s_out0_valid = true; }
-    return err;
+    return kiban_ioexp_port_update(0, PLUS_TCA_MOTOR, on ? PLUS_TCA_MOTOR : 0);
 }
 
 esp_err_t plus_tca_in1(uint8_t *v)
@@ -189,13 +166,11 @@ static void guard_cb(void *arg)
 
 esp_err_t plus_pwr_init(i2c_master_bus_handle_t bus)
 {
+    // The TCA9555 belongs to ioexp.c (kiban_ioexp_init() must have run); only the TPS65185 handle is ours.
     i2c_device_config_t dc = {.dev_addr_length = I2C_ADDR_BIT_LEN_7, .scl_speed_hz = 100000};
-    dc.device_address = PLUS_I2C_TCA;
     s_bus = bus;
-    esp_err_t err = i2c_master_bus_add_device(bus, &dc, &s_tca);
-    if (err != ESP_OK) return err;
     dc.device_address = PLUS_I2C_TPS;
-    err = i2c_master_bus_add_device(bus, &dc, &s_tps);
+    esp_err_t err = i2c_master_bus_add_device(bus, &dc, &s_tps);
     if (err != ESP_OK) return err;
     s_lock = xSemaphoreCreateMutex();
     if (!s_lock) return ESP_ERR_NO_MEM;
