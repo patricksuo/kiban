@@ -16,9 +16,6 @@
 extern "C" {
 #endif
 
-// Cell capacity: ~1000 mAh [community] (comparisontabl.es), unverified on the device.
-#define KIBAN_BATTERY_CAPACITY_MAH 1000
-
 typedef struct {
     // configuration
     float capacity_mah;     // > 0

@@ -11,8 +11,6 @@
 extern "C" {
 #endif
 
-#define KIBAN_TOUCH_ADDR 0x15
-
 typedef enum {
     KIBAN_TOUCH_EV_DOWN = 0,
     KIBAN_TOUCH_EV_UP = 1,

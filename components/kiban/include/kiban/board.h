@@ -1,4 +1,6 @@
-// Board bring-up for the Metalio E-Ink 4.
+// Board bring-up. One kiban, two boards, chosen at build time by CONFIG_KIBAN_BOARD_* (design/005 §1):
+// the Metalio E-Ink 4 (ESP32-S3) and the Metalio E-Ink 4 Plus (ESP32-S31). Pins and expander bits are board
+// facts and live inside kiban (src/board/<board>/pins.h), not in public headers.
 #pragma once
 
 #include <stdbool.h>
@@ -6,36 +8,34 @@
 #include "driver/i2c_master.h"
 #include "esp_err.h"
 #include "kiban/charger.h"
+#include "sdkconfig.h"
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
-// ESP32-S3 pins [source] vendor firmware config.h, FreeInk MetalioEInk4Board.h.
-#define KIBAN_PIN_I2C_SDA     41
-#define KIBAN_PIN_I2C_SCL     42
-#define KIBAN_PIN_BOOT_KEY    0
-#define KIBAN_PIN_POWER_KEY   3
-#define KIBAN_PIN_TOUCH_INT   1
-#define KIBAN_PIN_IOEXP_INT   2
-#define KIBAN_PIN_MOTOR       44
-#define KIBAN_PIN_SD_DAT3     46   // input-only; must read high before SD init
-
 typedef enum {
-    KIBAN_RAIL_MAIN = 0,      // P0.6: BT audio module, modem
-    KIBAN_RAIL_PANEL_SD,      // P0.5: e-paper panel socket + SD card
+    KIBAN_RAIL_MAIN = 0,      // E-Ink 4 P0.6: BT audio module, modem
+    KIBAN_RAIL_PANEL_SD,      // E-Ink 4 P0.5: e-paper panel socket + SD card
 } kiban_rail_t;
 
 typedef struct {
-    uint32_t i2c_hz;           // default 400 kHz
+    uint32_t i2c_hz;           // 0 = the board default (E-Ink 4 400 kHz, Plus 100 kHz)
     uint32_t expander_wait_ms; // how long to retry the expander at boot; default 3000
     kiban_charge_policy_t charge;   // applied at init; zero fields take the defaults (4200 mV, 480 mA, EN_TERM)
-    bool leave_charger;             // true: do not touch the charger at all (diagnostics only)
+    bool leave_charger;             // true: do not touch the charger at all (diagnostics only). Always so on the Plus
 } kiban_board_cfg_t;
 
-#define KIBAN_BOARD_CFG_DEFAULT() { .i2c_hz = 400000, .expander_wait_ms = 3000, .charge = KIBAN_CHARGE_POLICY_DEFAULT() }
+#if CONFIG_KIBAN_BOARD_EINK4PLUS
+// The Plus panel timing was validated with the shared bus at 100 kHz (design/004 S1-S9).
+#define KIBAN_BOARD_I2C_HZ_DEFAULT 100000
+#else
+#define KIBAN_BOARD_I2C_HZ_DEFAULT 400000
+#endif
 
-// Bring-up, in this order:
+#define KIBAN_BOARD_CFG_DEFAULT() { .i2c_hz = KIBAN_BOARD_I2C_HZ_DEFAULT, .expander_wait_ms = 3000, .charge = KIBAN_CHARGE_POLICY_DEFAULT() }
+
+// E-Ink 4 bring-up, in this order:
 //  1. I2C master bus on SDA41/SCL42.
 //  2. TCA9555 with retries; output latch written BEFORE direction so no pin glitches:
 //     USB mux -> ESP, PA switch -> ESP, amp OFF, main rail ON, power-off pulse line idle HIGH,
@@ -45,11 +45,21 @@ typedef struct {
 //  5. Charge policy applied and verified (3 attempts); if it cannot be applied, charging is left
 //     disabled (fail closed) and kiban_board_charger_ok() returns false. init still returns ESP_OK.
 // Mirrors the vendor boot levels; no power-off pulses.
+// Plus bring-up: design/005 §4.1 (src/board/eink4plus/board.c). The charger is never written on the Plus.
 esp_err_t kiban_board_init(const kiban_board_cfg_t *cfg);
 
 i2c_master_bus_handle_t kiban_board_i2c(void);
 uint32_t kiban_board_i2c_hz(void);
+// True when kiban's charge policy is in force. Always false on the Plus (charger read-only, design/005 §4.3).
 bool kiban_board_charger_ok(void);
+
+// "eink4" or "eink4plus", for logs.
+const char *kiban_board_name(void);
+// Battery capacity used for the state-of-charge estimate (battery_soc.h).
+float kiban_board_battery_mah(void);
+// Whether the USB-C port is routed to the ESP (USB-Serial/JTAG / OTG PHY). E-Ink 4: TCA9555 P0.0 high.
+// Read only; never changes the routing.
+esp_err_t kiban_board_usb_on_esp(bool *on_esp);
 
 // Captured by kiban_board_init() before it touches the expander: shows whether the TCA9555 kept its state
 // (output/config differ from the power-on default 0xffff) across the last power-off (open item B1).
@@ -60,6 +70,7 @@ typedef struct {
     bool ioexp_valid;
 } kiban_board_boot_info_t;
 kiban_board_boot_info_t kiban_board_boot_info(void);
+// E-Ink 4 only; ESP_ERR_NOT_SUPPORTED on the Plus (its rails are shared and not kiban's to switch).
 esp_err_t kiban_board_rail_set(kiban_rail_t rail, bool on);
 
 #ifdef __cplusplus

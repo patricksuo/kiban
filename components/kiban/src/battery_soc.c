@@ -9,6 +9,9 @@ static const struct { float mv, pct; } OCV[] = {
 };
 #define N_OCV (sizeof OCV / sizeof OCV[0])
 
+// Used when the caller passes no capacity; products pass kiban_board_battery_mah().
+#define FALLBACK_CAPACITY_MAH 1000
+
 #define R_INTERNAL_OHM   0.15f    // [inference] ocv = v - i * R
 #define REST_MA          10
 #define REST_US          (30LL * 60 * 1000000)
@@ -36,7 +39,7 @@ static double clampd(double v, double lo, double hi) { return !(v >= lo) ? lo : 
 void kiban_soc_init(kiban_soc_t *s, float capacity_mah)
 {
     *s = (kiban_soc_t){
-        .capacity_mah = capacity_mah > 0 ? capacity_mah : KIBAN_BATTERY_CAPACITY_MAH,
+        .capacity_mah = capacity_mah > 0 ? capacity_mah : FALLBACK_CAPACITY_MAH,
         .max_gap_us = 120LL * 1000000,
         .sleep_ma = 11.5f,
         .rest_since_us = -1,

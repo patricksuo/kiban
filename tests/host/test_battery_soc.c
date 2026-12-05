@@ -151,7 +151,7 @@ int main(void)
 
     // Bad inputs.
     kiban_soc_init(&s, 0);
-    CHECK(s.capacity_mah == KIBAN_BATTERY_CAPACITY_MAH);
+    CHECK(s.capacity_mah == 1000);   // battery_soc.c's fallback
     kiban_soc_restore(&s, NAN, 0);
     CHECK(!s.valid);
     kiban_soc_restore(&s, 150, 0);

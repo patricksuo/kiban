@@ -27,6 +27,7 @@
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "pins.h"
 #include "sdkconfig.h"
 
 #ifndef CONFIG_KIBAN_EPD_BUSY_TIMEOUT_MS

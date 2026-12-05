@@ -5,6 +5,7 @@
 #include "kiban/board.h"
 #include "kiban/ioexp.h"
 #include "kiban/touch.h"
+#include "pins.h"
 
 static const char *TAG = "kiban.keys";
 

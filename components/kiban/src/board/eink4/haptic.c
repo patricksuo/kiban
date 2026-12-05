@@ -6,6 +6,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "kiban/board.h"
+#include "pins.h"
 
 esp_err_t kiban_haptic_pulse(uint32_t ms)
 {

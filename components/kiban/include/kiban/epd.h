@@ -11,18 +11,18 @@
 #include <stdint.h>
 #include "esp_err.h"
 
+// The E-Ink 4's panel driver only (design/004 §5.0, 005 §2.3). Host builds (no ESP_PLATFORM) may include it
+// for the geometry and the portrait helpers.
+#if defined(ESP_PLATFORM)
+#include "sdkconfig.h"
+#if !CONFIG_KIBAN_BOARD_EINK4
+#error "kiban/epd.h is the E-Ink 4's panel driver; this build is for another board"
+#endif
+#endif
+
 #ifdef __cplusplus
 extern "C" {
 #endif
-
-// ESP32-S3 pins. DC/RST follow the vendor's runnable config.h (DC13/RST18), which FreeInk also uses;
-// the vendor pin spreadsheet has them swapped.
-#define KIBAN_EPD_PIN_SCLK  14
-#define KIBAN_EPD_PIN_MOSI  8
-#define KIBAN_EPD_PIN_CS    45
-#define KIBAN_EPD_PIN_DC    13
-#define KIBAN_EPD_PIN_RST   18
-#define KIBAN_EPD_PIN_BUSY  9   // high = busy
 
 // Frame geometry, in the controller's native orientation (landscape).
 // 1bpp frame: row-major, 100 bytes per row, MSB = leftmost pixel, bit 1 = white, 0 = black.

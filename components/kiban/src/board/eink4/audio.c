@@ -16,6 +16,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "kiban/ioexp.h"
+#include "pins.h"
 
 static const char *TAG = "kiban.audio";
 #define UART_PORT UART_NUM_2

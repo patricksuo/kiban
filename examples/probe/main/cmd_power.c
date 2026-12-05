@@ -21,6 +21,9 @@
 #include "kiban/sensors.h"
 #include "probe_cmds.h"
 
+// E-Ink 4 POWER key (board facts are not in kiban's public headers, design/005 §2.3).
+#define PROBE_POWER_KEY_GPIO 3
+
 // Survive the chip reset that opening the port causes on macOS.
 typedef struct { uint32_t magic; int cause; int64_t asked_ms, slept_ms; } light_rec_t;
 static void slog_continue(void);
@@ -263,7 +266,7 @@ static int cmd_sleeplog(int argc, char **argv)
 static int cmd_rtcint(int argc, char **argv)
 {
     const int secs = argc > 1 ? atoi(argv[1]) : 5;
-    const gpio_config_t in = {.pin_bit_mask = (1ULL << KIBAN_PIN_POWER_KEY), .mode = GPIO_MODE_INPUT};
+    const gpio_config_t in = {.pin_bit_mask = (1ULL << PROBE_POWER_KEY_GPIO), .mode = GPIO_MODE_INPUT};
     gpio_config(&in);
     esp_err_t err = kiban_rtc_wake_after((uint32_t)secs);
     if (err != ESP_OK) { printf("rtc: %s\n", esp_err_to_name(err)); return 1; }
@@ -274,7 +277,7 @@ static int cmd_rtcint(int argc, char **argv)
         uint16_t ex = 0;
         kiban_ioexp_read16(KIBAN_IOEXP_REG_INPUT, &ex);
         const uint32_t st = ex | ((uint32_t)gpio_get_level(1) << 16) | ((uint32_t)gpio_get_level(2) << 17) |
-                            ((uint32_t)gpio_get_level(KIBAN_PIN_POWER_KEY) << 18);
+                            ((uint32_t)gpio_get_level(PROBE_POWER_KEY_GPIO) << 18);
         if (st != last) {
             printf("t=%6lld ms  expander in=0x%04x  GPIO1=%lu GPIO2=%lu GPIO3=%lu\n",
                    (long long)((esp_timer_get_time() - t0) / 1000), ex, (unsigned long)((st >> 16) & 1),

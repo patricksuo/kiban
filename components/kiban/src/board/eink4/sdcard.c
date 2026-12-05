@@ -10,6 +10,7 @@
 #include "esp_check.h"
 #include "esp_log.h"
 #include "esp_vfs_fat.h"
+#include "pins.h"
 
 static const char *TAG = "kiban.sd";
 static sdmmc_card_t *s_card;       // FAT mount (owned by the VFS layer)

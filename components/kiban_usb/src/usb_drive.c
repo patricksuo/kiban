@@ -14,7 +14,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "hal/usb_serial_jtag_ll.h"
-#include "kiban/ioexp.h"
+#include "kiban/board.h"
 #include "kiban/sdcard.h"
 #include "sdkconfig.h"
 #include "tinyusb.h"
@@ -146,7 +146,7 @@ esp_err_t kiban_usb_drive_start(void)
     if (s_active) return ESP_OK;
     ESP_RETURN_ON_FALSE(!s_broken, ESP_ERR_INVALID_STATE, TAG, "previous stop failed; reboot first");
     bool mux_esp = false;
-    ESP_RETURN_ON_ERROR(kiban_ioexp_get_input(KIBAN_IOEXP_USB_MUX_SEL, &mux_esp), TAG, "usb mux read");
+    ESP_RETURN_ON_ERROR(kiban_board_usb_on_esp(&mux_esp), TAG, "usb mux read");
     ESP_RETURN_ON_FALSE(mux_esp, ESP_ERR_INVALID_STATE, TAG, "usb mux not on ESP (P0.0 low)");
 
     // Remember how the card was mounted, then hand it over as raw blocks.

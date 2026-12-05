@@ -11,6 +11,7 @@
 #include "freertos/task.h"
 #include "kiban/board.h"
 #include "kiban/ioexp.h"
+#include "pins.h"
 
 static const char *TAG = "kiban.touch";
 static i2c_master_dev_handle_t s_dev;

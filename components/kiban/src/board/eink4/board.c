@@ -12,6 +12,7 @@
 #include "kiban/ioexp.h"
 #include "kiban/charger.h"
 #include "freertos/FreeRTOS.h"
+#include "pins.h"
 
 static const char *TAG = "kiban.board";
 static i2c_master_bus_handle_t s_bus;
@@ -30,6 +31,13 @@ i2c_master_bus_handle_t kiban_board_i2c(void) { return s_bus; }
 uint32_t kiban_board_i2c_hz(void) { return s_i2c_hz; }
 bool kiban_board_charger_ok(void) { return s_charger_ok; }
 kiban_board_boot_info_t kiban_board_boot_info(void) { return s_boot; }
+const char *kiban_board_name(void) { return "eink4"; }
+float kiban_board_battery_mah(void) { return KIBAN_BOARD_BATTERY_MAH; }
+
+esp_err_t kiban_board_usb_on_esp(bool *on_esp)
+{
+    return kiban_ioexp_get_input(KIBAN_IOEXP_USB_MUX_SEL, on_esp);
+}
 
 esp_err_t kiban_board_rail_set(kiban_rail_t rail, bool on)
 {

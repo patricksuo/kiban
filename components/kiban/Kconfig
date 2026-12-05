@@ -1,7 +1,24 @@
 menu "kiban"
 
+    choice KIBAN_BOARD
+        prompt "Target board"
+        default KIBAN_BOARD_EINK4 if IDF_TARGET_ESP32S3
+        default KIBAN_BOARD_EINK4PLUS if IDF_TARGET_ESP32S31
+        help
+            The board this image is built for (design/005 §1). One image per board.
+
+        config KIBAN_BOARD_EINK4
+            bool "Metalio E-Ink 4 (ESP32-S3)"
+            depends on IDF_TARGET_ESP32S3
+
+        config KIBAN_BOARD_EINK4PLUS
+            bool "Metalio E-Ink 4 Plus (ESP32-S31)"
+            depends on IDF_TARGET_ESP32S31
+    endchoice
+
     config KIBAN_EPD_BUSY_TIMEOUT_MS
         int "E-paper BUSY wait timeout (ms) when the caller passes 0"
+        depends on KIBAN_BOARD_EINK4
         range 100 60000
         default 5000
         help
@@ -10,6 +27,7 @@ menu "kiban"
 
     config KIBAN_EPD_SPI_HZ
         int "E-paper SPI clock (Hz)"
+        depends on KIBAN_BOARD_EINK4
         range 1000000 20000000
         default 10000000
         help

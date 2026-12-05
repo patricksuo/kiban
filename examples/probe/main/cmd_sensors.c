@@ -67,7 +67,7 @@ static int cmd_battery(int argc, char **argv)
 {
     static kiban_soc_t soc;
     static bool init;
-    if (!init) { kiban_soc_init(&soc, KIBAN_BATTERY_CAPACITY_MAH); init = true; }
+    if (!init) { kiban_soc_init(&soc, kiban_board_battery_mah()); init = true; }
     const int secs = argc > 1 ? atoi(argv[1]) : 10;
     for (int t = 0; t <= secs; t += 5) {
         kiban_battery_t b;

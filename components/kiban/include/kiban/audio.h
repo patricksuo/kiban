@@ -12,12 +12,6 @@
 extern "C" {
 #endif
 
-#define KIBAN_AUDIO_PIN_BCLK   6
-#define KIBAN_AUDIO_PIN_WS     43
-#define KIBAN_AUDIO_PIN_DOUT   7
-#define KIBAN_AUDIO_PIN_DIN    17
-#define KIBAN_AUDIO_UART_TX    48
-#define KIBAN_AUDIO_UART_RX    47
 #define KIBAN_AUDIO_RATE_HZ    16000
 
 // Callback for each text line received from the module (may be NULL).
