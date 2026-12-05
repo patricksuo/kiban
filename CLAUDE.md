@@ -26,7 +26,7 @@ Docs, code comments and commit messages in English. Conversation with the user i
   partition table v2 (`partitions/kiban_16mb_v2.csv`): apps go to `ota_0` @ `0x40000` (or `ota_1` @ `0x4c0000`), e.g.
   `esptool --after watchdog-reset write-flash 0x40000 build/<app>.bin`. Never write `0x9000`–`0xCFFF` (`vendor_nvs`).
   Changing the table needs an explicit decision.
-- E-Ink 4 Plus (ESP32-S31): the bootloader @ `0x2000` is our IDF 6.1.1 build with
+- E-Ink 4 Plus (ESP32-S31): the bootloader @ `0x2000` is our IDF 6.1.1 build in QIO with
   `CONFIG_BOOTLOADER_REGION_PROTECTION_ENABLE=n` (required: the stock app in `ota_0` would hang under a bootloader
   that programs PMA, research/005); the stock partition table stays. Experiments go to `ota_1` @ `0x580000` and boot
   via `otatool.py switch_ota_partition --slot 1`; `--slot 0` returns to the stock app. Leave ROM download mode with

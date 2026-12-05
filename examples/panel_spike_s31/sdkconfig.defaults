@@ -1,6 +1,5 @@
 CONFIG_IDF_TARGET="esp32s31"
 CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
-CONFIG_ESPTOOLPY_FLASHMODE_DIO=y
 CONFIG_ESPTOOLPY_FLASHFREQ_80M=y
 # The stock layout, so the spike lives in ota_1 and the stock app in ota_0 stays bootable.
 CONFIG_PARTITION_TABLE_CUSTOM=y
@@ -26,3 +25,5 @@ CONFIG_GPTIMER_ISR_HANDLER_IN_IRAM=y
 # Our bootloader on this board must not program PMA: the stock app (older IDF 6.1) zeroes PMA entry 7 at start-up,
 # which under a PMA-programming bootloader turns entry 8 into a no-access range over flash (research/005).
 CONFIG_BOOTLOADER_REGION_PROTECTION_ENABLE=n
+# Flash in QIO: the bootloader sets the QE bit and switches SPI0 to quad I/O (research/007 section 7).
+CONFIG_ESPTOOLPY_FLASHMODE_QIO=y

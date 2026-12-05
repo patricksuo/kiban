@@ -113,8 +113,9 @@ Details and sequences in design/004 §1.3, §3.3, §4. Datasheet: TI TPS65185 SL
 
 - eFuse (read-only `espefuse summary`): `RECOVERY_BOOTLOADER_FLASH_SECTOR` 0, `BOOTLOADER_ANTI_ROLLBACK_EN` 0,
   `SECURE_VERSION` 0, `SECURE_BOOT_EN` 0, `DIS_DOWNLOAD_MODE` 0, `DIS_USB_JTAG` 0, `DIS_USB_OTG_DOWNLOAD_MODE` 0.
-- The bootloader at `0x2000` is ours: ESP-IDF 6.1.1, 20,672 bytes (limit `0x6000`), DIO / 80 MHz / 16 MB as stock,
-  9 s watchdog, no app rollback, no anti-rollback, and `CONFIG_BOOTLOADER_REGION_PROTECTION_ENABLE=n`.
+- The bootloader at `0x2000` is ours: ESP-IDF 6.1.1, 21,536 bytes (limit `0x6000`), QIO / 80 MHz / 16 MB (stock is
+  DIO; QIO since 2026-12-05, research/007 §7), 9 s watchdog, no app rollback, no anti-rollback, and
+  `CONFIG_BOOTLOADER_REGION_PROTECTION_ENABLE=n`.
   - Why that option: the stock app (built with the vendor's IDF 6.1) programs only PMA entry 7 at start-up, and
     zeroes it first (`csrwi 0xbc7, 0` / `csrwi 0xbd7, 0`, found in the stock image). An IDF 6.1.1 bootloader with
     region protection leaves entry 8 as "TOR up to `0x50000000`, no access"; once entry 7's address is zeroed,

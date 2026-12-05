@@ -35,7 +35,7 @@ Tool: `examples/bench_s31` (the sources of `examples/bench`, built for the S31).
 | Cache autoload (next-line prefetch) | off for all three caches | `cache_ll_l1_is_{i,d}cache_autoload_enabled()` `[measured]` |
 | Internal SRAM | 512 KB at `0x2F000000`, IRAM and DRAM the same range; uncached (dependent load 2 cycles at every size to 128 KB) | `[source] soc/esp32s31/include/soc/soc.h:152-155`; `[measured]` |
 | PSRAM | octal, 200 MHz configured (`CONFIG_SPIRAM_MODE_OCT`, `CONFIG_SPIRAM_SPEED_200M`), 16,777,216 B; its own MSPI controller (`SOC_PSRAM_MEMSPI_IS_INDEPENDENT`, registers `SPI_MEM_S_*` at `0x20502000`). Raw: `SPI_MEM_S_CTRL` `802c200c`, `SPI_MEM_S_CLOCK` `00030103`, `SPI_MEM_S_SRAM_CLK` `00010001`, `SPI_MEM_S_CACHE_SCTRL` `02f7c679` (not decoded) | config; `soc_caps.h:368`, `register/soc/reg_base.h:52` `[source]`; registers `[measured]` |
-| Flash read mode | **SPI0 really runs DIO**: `SPI_MEM_C_CTRL_REG` = `00ac200c`, bit 23 `FREAD_DIO` set, bit 24 `FREAD_QIO` clear; `SPI_MEM_C_CLOCK_REG` = `80000000` (`CLK_EQU_SYSCLK`: the SPI clock is the MSPI core clock, 80 MHz configured). The bootloader is ours (DIO / 80 MHz, research/005) and leaves it so; on the E-Ink 4 the vendor bootloader had switched SPI0 to QIO | register `[measured]`; bits `[source] soc/esp32s31/register/soc/spi_mem_c_reg.h:177-188,374,401`; 80 MHz `[inference]` from config and the fetch time (§5) |
+| Flash read mode | **SPI0 really runs DIO**: `SPI_MEM_C_CTRL_REG` = `00ac200c`, bit 23 `FREAD_DIO` set, bit 24 `FREAD_QIO` clear; `SPI_MEM_C_CLOCK_REG` = `80000000` (`CLK_EQU_SYSCLK`: the SPI clock is the MSPI core clock, 80 MHz configured). The bootloader was then ours in DIO and left it so (QIO since, §7); on the E-Ink 4 the vendor bootloader had switched SPI0 to QIO | register `[measured]`; bits `[source] soc/esp32s31/register/soc/spi_mem_c_reg.h:177-188,374,401`; 80 MHz `[inference]` from config and the fetch time (§5) |
 | FPU | single-precision add / mul / multiply-add **and divide** are instructions (`fadd.s`, `fmul.s`, `fmadd.s`, `fdiv.s`); **`double` is soft-float**, calls of the ROM's `__adddf3`, `__muldf3`, `__divdf3`, `__floatunsidf` | `[source]` disassembly of the bench build |
 | Integer divide / multiply | 32-bit `mul` / `divu` are instructions; 64-bit multiply is inlined `mul` / `mulhu`; **64-bit divide is a call** of the ROM's `__udivdi3` | same disassembly |
 | Library | C library is picolibc (`-specs=…/picolibc.specs`); `memcpy`, `memset`, `memcmp`, `memmove`, `strcmp`, `strlen` resolve to ROM addresses `0x2F8004C0`–`0x2F8004E0`, the soft-float and `__udivdi3` to `0x2F800928`–`0x2F800A40` (ROM is `0x2F800000`–`0x2F850000`). A 64 B / 1,024 B struct assignment compiles to an inline word-copy loop, not to `memcpy` (unlike the S3) | `nm` of the bench ELF, `components/esp_rom/esp32s31/ld/esp32s31.rom.libc.ld:22-23`, `soc.h:147-150` `[source]` |
@@ -323,23 +323,39 @@ writes) compare cards as much as boards.
 - `alloc frag` and `sd cleanup` compare exact free-byte counts (`ok` can read 0 without a leak, see 004 §6).
 - SD figures depend on the card model and its state; the card here is not identified.
 
-## 7. Open items
+## 7. Flash in QIO [measured, 2026-12-05]
 
-- **Flash in QIO**: code and `.rodata` misses (≈ 3.7 µs per line) dominate anything that does not fit the caches.
-  Changing the bootloader is a board decision (CLAUDE.md, research/005), not part of this baseline. What is known:
-  - JEDEC `85 2018` (Puya, 128 Mbit by the size byte) `[measured, esptool flash-id]`. The S31 has no in-package
-    flash, so the chip is on the board, and whether its WP#/HOLD# pins reach the S31 is not known.
-  - ESP-IDF 6.1.1 has no Puya entry in the bootloader's QE table, so a QIO build would take the default entry
-    (QE = status register 2 bit 1, read 0x35, write 0x31) `[source]
-    bootloader_support/bootloader_flash/src/flash_qio_mode.c`; whether this Puya part follows it is `[to-verify]`
-    against its datasheet.
-  - `esptool read-flash-status` gives inconsistent values on this chip (0x0000 through the stub, other values
-    from the ROM), so the QE bit has not been read.
-  - The stock bootloader and app headers say DIO, and the vendor's open-source Plus config sets DIO.
-    CrossMux's Plus target sets `flash_mode = qio` (`memory_type = qio_opi`) and reports hardware acceptance on a
-    Plus `[community]`. Neither says why it chose its mode.
-  - Gain: up to 2× on flash code and `.rodata` misses `[inference]`, from 4 data lines instead of 2 at the same
-    clock.
+Sections 1–5 were measured with the flash in DIO. The bootloader is now built in QIO (CLAUDE.md, research/005), and
+the flash-bound lines were run again (`bench cpu mem chase stride code`, all `bad=0`, same checksums):
+
+| Measure | DIO | QIO |
+|---|---|---|
+| `SPI_MEM_C_CTRL_REG` | `00ac200c` (`FREAD_DIO`) | `012c200c` (`FREAD_QIO`, bit 24) |
+| `.rodata` stream read / memcpy to internal | 16.6 MB/s | 29.2 MB/s |
+| `.rodata` line miss (stride 64) | 1,168 cycles (3.65 µs) | 640 cycles (2.00 µs) |
+| Code from flash, I-cache miss (`straight_8192`) | 144.1 cycles per op | 82.3 cycles per op |
+| `call_256ops`, cold I-cache | 145.7 cycles per op | 83.0 cycles per op |
+
+Flash misses cost 1.75 × less, against the 2 × of the data width; the command, address and dummy phases do not
+shrink by the same factor `[inference]`. Hot code, IRAM and PSRAM lines are unchanged. The E-Ink 4's `.rodata`
+stream (27.2 MB/s, QIO, 32 B lines) is now slightly behind the Plus.
+
+How it was settled:
+- JEDEC `85 2018` (Puya, 128 Mbit by the size byte) `[measured, esptool flash-id]`. The S31 has no in-package
+  flash; the board routes WP#/HOLD# to it, since quad reads work.
+- ESP-IDF 6.1.1 has no Puya entry in the bootloader's QE table, so the bootloader takes the default entry
+  (QE = status register 2 bit 1, read 0x35, write 0x31), reads it back, and stays in DIO if the bit did not set
+  `[source] bootloader_support/bootloader_flash/src/flash_qio_mode.c`. The boot log reads
+  `Enabling default flash chip QIO` then `SPI Mode : QIO`. QE is non-volatile in the flash and stays set if the
+  bootloader goes back to DIO.
+- `esptool read-flash-status` gives inconsistent values on this chip (0x0000 through the stub, other values from
+  the ROM), so the status registers were not read directly.
+- The stock app in `ota_0` boots and runs (Wi-Fi up, its system monitor reporting) under the QIO bootloader.
+- Others: the stock bootloader and app headers and the vendor's open-source Plus config say DIO; CrossMux's Plus
+  target sets `flash_mode = qio` (`memory_type = qio_opi`) `[community]`.
+
+## 8. Open items
+
 - The `dma` suite and `hog=` exist in the E-Ink 4 build but were never run there (whether the S3's heap gives
   `MALLOC_CAP_SPIRAM | MALLOC_CAP_DMA` blocks is untested); on the S3 both cores share one I-cache, so `hog=code`
   should evict core 1's hot code there `[inference]`.

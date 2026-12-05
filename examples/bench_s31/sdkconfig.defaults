@@ -2,7 +2,6 @@
 # below are the ones the published numbers were measured with; changing any of them changes the numbers.
 CONFIG_IDF_TARGET="esp32s31"
 CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
-CONFIG_ESPTOOLPY_FLASHMODE_DIO=y
 CONFIG_ESPTOOLPY_FLASHFREQ_80M=y
 # The stock layout: the bench lives in ota_1 (0x580000), the stock app in ota_0 stays bootable.
 CONFIG_PARTITION_TABLE_CUSTOM=y
@@ -37,3 +36,5 @@ CONFIG_FATFS_ALLOC_PREFER_EXTRAM=n
 # default for this chip and the vendor firmware's setting.
 CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_320=y
 CONFIG_COMPILER_OPTIMIZATION_PERF=y
+# Flash in QIO: the bootloader sets the QE bit and switches SPI0 to quad I/O (research/007 section 7).
+CONFIG_ESPTOOLPY_FLASHMODE_QIO=y
