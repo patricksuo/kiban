@@ -54,6 +54,12 @@ typedef struct {
     esp_err_t err;
 } plus_engine_stats_t;
 
+// The LUT (64 KB, internal) and the worker task pinned to `worker_core`. Idempotent. kiban_panel_init() calls it
+// at boot; without it plus_engine_run() creates them on its first call (the spike's path).
+esp_err_t plus_engine_init(int worker_core, unsigned worker_prio);
+// Frees them; only between runs.
+void plus_engine_deinit(void);
+
 // Runs the whole sequence; blocks until the final no-drive frame has been scanned. plus_bus_init must have been
-// called. The LUT (64 KB, internal) and the worker task are created on the first call and kept.
+// called.
 esp_err_t plus_engine_run(const plus_engine_cfg_t *cfg, plus_engine_stats_t *st);

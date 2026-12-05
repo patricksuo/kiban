@@ -136,6 +136,31 @@ static bool generate(const plus_engine_cfg_t *c, unsigned k)
     return true;
 }
 
+esp_err_t plus_engine_init(int worker_core, unsigned worker_prio)
+{
+    if (e.lut) return ESP_OK;
+    e.lut = heap_caps_malloc(PHASE_LUT_SIZE, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    e.go = xSemaphoreCreateBinary();
+    e.done = xSemaphoreCreateBinary();
+    if (!e.lut || !e.go || !e.done ||
+        xTaskCreatePinnedToCore(worker, "plus_gen", WORKER_STACK, NULL, worker_prio, &e.worker, worker_core) != pdPASS) {
+        plus_engine_deinit();
+        return ESP_ERR_NO_MEM;
+    }
+    return ESP_OK;
+}
+
+void plus_engine_deinit(void)
+{
+    if (e.worker) vTaskDelete(e.worker);   // the worker waits on e.go between runs
+    if (e.go) vSemaphoreDelete(e.go);
+    if (e.done) vSemaphoreDelete(e.done);
+    heap_caps_free(e.lut);
+    e.worker = NULL;
+    e.go = e.done = NULL;
+    e.lut = NULL;
+}
+
 esp_err_t plus_engine_run(const plus_engine_cfg_t *cfg_in, plus_engine_stats_t *st)
 {
     memset(st, 0, sizeof *st);
@@ -149,14 +174,9 @@ esp_err_t plus_engine_run(const plus_engine_cfg_t *cfg_in, plus_engine_stats_t *
     if (cfg.region_col1 > cfg.line_bytes) cfg.region_col1 = cfg.line_bytes;
     if (cfg.region_y0 >= cfg.region_y1 || cfg.region_col0 >= cfg.region_col1) return ESP_ERR_INVALID_ARG;
 
-    if (!e.lut) {
-        e.lut = heap_caps_malloc(PHASE_LUT_SIZE, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-        e.go = xSemaphoreCreateBinary();
-        e.done = xSemaphoreCreateBinary();
-        if (!e.lut || !e.go || !e.done) return ESP_ERR_NO_MEM;
-        if (xTaskCreatePinnedToCore(worker, "plus_gen", WORKER_STACK, NULL, configMAX_PRIORITIES - 2, &e.worker,
-                                    cfg.worker_core) != pdPASS)
-            return ESP_ERR_NO_MEM;
+    if (!e.lut) {   // not initialised: the spike's path, allocate on the first run
+        esp_err_t ierr = plus_engine_init(cfg.worker_core, configMAX_PRIORITIES - 2);
+        if (ierr != ESP_OK) return ierr;
     }
     st->internal_bytes = PHASE_LUT_SIZE + WORKER_STACK + sizeof e;
     // Split on a line whose byte offset is a cache-line multiple (msync needs aligned ranges): lines % 4 == 0

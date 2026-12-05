@@ -21,7 +21,8 @@ if(NOT CMAKE_BUILD_EARLY_EXPANSION)
     elseif(CONFIG_KIBAN_BOARD_EINK4PLUS)
         set(board "eink4plus")
         set(panel "src/panel/plus_power.c" "src/panel/plus_bus.c" "src/panel/plus_engine.c"
-                  "src/panel/phase_gen.c" "src/panel/plus_waveforms.c" "src/panel/plus_requirements.c")
+                  "src/panel/phase_gen.c" "src/panel/plus_waveforms.c" "src/panel/plus_requirements.c"
+                  "src/panel/panel.c")
         list(APPEND srcs "src/board/eink4plus/board.c" "src/board/eink4plus/touch.c"
                          "src/board/eink4plus/haptic.c" "src/board/eink4plus/power.c"
                          "src/board/eink4plus/keys_hw.c" "src/board/eink4plus/stubs.c" ${panel})

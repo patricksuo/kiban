@@ -2,7 +2,7 @@
 // where kiban has one (board, keys, touch, haptic, power) and raw I2C reads elsewhere.
 // Writes: kiban_board_init() only (design/005 §4.1: panel bus pins safe, GPIO36 high, TCA9555 port 0 P00..P03 low
 // and P05 on if off), and the motor bit (TCA P03) through kiban_haptic_pulse(). No port 1 writes, no charger
-// writes, no panel power-up, no power-off pulses, no NVS. Raw reads use one-shot device handles; the expander is
+// writes, no power-off pulses, no NVS; the panel is driven only by the `panel` command (kiban/panel.h). Raw reads use one-shot device handles; the expander is
 // read through kiban (its only owner).
 #include <stdio.h>
 #include <stdlib.h>
@@ -28,6 +28,7 @@
 #include "kiban/keys.h"
 #include "kiban/power.h"
 #include "kiban/touch.h"
+#include "panel_test.h"
 
 #define PIN_IOEXP_INT  2
 #define PIN_TOUCH_INT  5
@@ -349,6 +350,7 @@ void app_main(void)
         {.command = "touch", .help = "touch [s]: FT6336U id and points", .func = cmd_touch},
         {.command = "buzz", .help = "buzz [ms]: motor pulse", .func = cmd_buzz},
         {.command = "guide", .help = "top key, then five touches, in order, no time limit; buzz = recorded", .func = cmd_guide},
+        {.command = "panel", .help = "panel [auto]: kiban/panel.h on the glass, one step per volume + (auto: no waits)", .func = panel_test_cmd},
         {.command = "reboot", .help = "software reset", .func = cmd_reboot},
     };
     for (size_t i = 0; i < sizeof cmds / sizeof cmds[0]; i++) ESP_ERROR_CHECK(esp_console_cmd_register(&cmds[i]));
