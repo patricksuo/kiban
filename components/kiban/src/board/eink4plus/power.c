@@ -59,8 +59,8 @@ esp_sleep_wakeup_cause_t kiban_power_light_sleep(const kiban_wake_cfg_t *w)
 // read-modify-write: P12 and P14 keep the levels read back). design/005 §4.5.
 esp_err_t kiban_power_off(uint32_t max_ms)
 {
-    esp_err_t err = kiban_power_prepare();
-    if (err != ESP_OK) ESP_LOGW(TAG, "power off: prepare %s", esp_err_to_name(err));
+    // Never cut the battery while the panel rails may be up: a failed forced rails-off stops here.
+    ESP_RETURN_ON_ERROR(kiban_power_prepare(), TAG, "power off refused: panel rails / motor not confirmed off");
     ESP_RETURN_ON_ERROR(kiban_ioexp_port_update(1, KIBAN_IOEXP_P1_PWR_PULSE, 0), TAG, "P13 low");
     ESP_RETURN_ON_ERROR(kiban_ioexp_port_config(1, KIBAN_IOEXP_P1_PWR_PULSE, 0), TAG, "P13 output");
     vTaskDelay(pdMS_TO_TICKS(100));   // a clean low before the first rising edge

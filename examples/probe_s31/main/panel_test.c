@@ -96,6 +96,7 @@ int panel_test_cmd(int argc, char **argv)
     int rc = 1;
 
     size_t int0 = heap_caps_get_free_size(MALLOC_CAP_INTERNAL), ps0 = heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
+    guard_busy(true);
     err = kiban_panel_init(NULL);
     size_t int1 = heap_caps_get_free_size(MALLOC_CAP_INTERNAL), ps1 = heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
     printf("panel init: %s; internal -%u B, PSRAM -%u B\n", esp_err_to_name(err), (unsigned)(int0 - int1),
@@ -151,6 +152,7 @@ stop:
 out:
     if (err != ESP_OK) printf("panel test FAILED: %s\n", esp_err_to_name(err));
     kiban_panel_deinit();
+    guard_busy(false);
     free(s_fb);
     s_fb = NULL;
     printf("panel end\n");
@@ -170,10 +172,12 @@ int poweroff_cmd(int argc, char **argv)
     if (!s_fb) { printf("no PSRAM for the frame\n"); return 1; }
     memset(s_fb, 0x00, (size_t)STRIDE * H);
     rect(192, 458, 300, 300, 15);
+    guard_busy(true);
     esp_err_t err = kiban_panel_init(NULL);
     if (err == ESP_OK) err = kiban_panel_submit(s_fb, STRIDE, (kiban_rect_t){0}, KIBAN_PANEL_FAST, 0);
     printf("mark on the screen: %s\n", esp_err_to_name(err));
     kiban_panel_deinit();
+    guard_busy(false);
     free(s_fb);
     s_fb = NULL;
     if (!wait_step(false, 1, "power off: the board should go dead (no buzz, no USB)")) {
@@ -182,8 +186,10 @@ int poweroff_cmd(int argc, char **argv)
     }
     fflush(stdout);
     vTaskDelay(pdMS_TO_TICKS(100));
+    guard_busy(true);
     guard_note_poweroff();
     err = kiban_power_off(5000);
+    guard_busy(false);
     printf("power off returned %s: the board is still powered\npoweroff end\n", esp_err_to_name(err));
     return 0;
 }

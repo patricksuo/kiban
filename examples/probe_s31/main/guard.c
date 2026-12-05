@@ -4,11 +4,14 @@
 //   - VOL- + TOP held 3 s: 2 long buzzes, boot partition = ota_0 (stock), restart. Needs no USB.
 //   - POWER held 3 s, only after POWER was seen released since boot (the power-on press is not a shutdown):
 //     3 short buzzes, then kiban_power_off(5000). With external power it returns: 1 long buzz.
+// While a console command drives the panel or powers off (guard_busy), the task does nothing at all: no I2C on the
+// panel's bus during a refresh, and no second power-off.
 // Boot evidence: an RTC_NOINIT ring of the last 8 boots (reset reason, expander output / config before init, whether
 // RTC memory still held the magic, i.e. survived since the previous boot). RTC memory is lost on a power cut; note
 // that the stock app (ota_0) uses the same RTC area, so a stock boot in between erases the ring.
 #include "guard.h"
 
+#include <stdatomic.h>
 #include <stdio.h>
 
 #include "driver/gpio.h"
@@ -77,6 +80,9 @@ void guard_print(void)
 
 void guard_note_poweroff(void) { s_rec.poweroffs++; }
 
+static atomic_int s_busy;
+void guard_busy(bool on) { atomic_fetch_add(&s_busy, on ? 1 : -1); }
+
 static void buzz(int n, int ms)
 {
     for (int i = 0; i < n; i++) {
@@ -92,9 +98,10 @@ static void guard_task(void *arg)
     int64_t power_down_at = 0, combo_at = 0, top_at = 0;
     bool top_was = false, combo_fired = false, top_spoiled = false;
     for (;;) {
-        vTaskDelay(pdMS_TO_TICKS(20));
+        vTaskDelay(pdMS_TO_TICKS(50));
+        if (atomic_load(&s_busy)) { power_down_at = combo_at = 0; top_was = false; continue; }
         uint16_t in;
-        if (kiban_ioexp_read16(KIBAN_IOEXP_REG_INPUT, &in) != ESP_OK) continue;
+        if (kiban_ioexp_read16(KIBAN_IOEXP_REG_INPUT, &in) != ESP_OK) { vTaskDelay(pdMS_TO_TICKS(950)); continue; }
         const int64_t now = esp_timer_get_time();
         const bool power = !(in & BIT_POWER), vold = !(in & BIT_VOL_DOWN), top = gpio_get_level(TOP_GPIO) == 0;
 
@@ -105,9 +112,11 @@ static void guard_task(void *arg)
             else if (now - power_down_at >= HOLD_MS * 1000LL) {
                 ESP_LOGW(TAG, "POWER held: power off");
                 buzz(3, 60);
+                guard_busy(true);
                 guard_note_poweroff();
                 kiban_power_off(5000);
-                buzz(1, 400);            // still powered (USB)
+                guard_busy(false);
+                buzz(1, 400);            // still powered (USB), or refused
                 power_armed = false;     // wait for a release before the next one
                 power_down_at = 0;
             }
@@ -121,9 +130,17 @@ static void guard_task(void *arg)
                 combo_fired = true;
                 const esp_partition_t *p = esp_partition_find_first(ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_APP_OTA_0, NULL);
                 esp_err_t err = p ? esp_ota_set_boot_partition(p) : ESP_ERR_NOT_FOUND;
-                ESP_LOGW(TAG, "VOL- + TOP held: boot partition ota_0: %s, restarting", esp_err_to_name(err));
+                if (err != ESP_OK) {
+                    ESP_LOGE(TAG, "VOL- + TOP held: boot partition ota_0 failed: %s", esp_err_to_name(err));
+                    buzz(5, 60);     // failure: five short
+                    continue;
+                }
+                ESP_LOGW(TAG, "VOL- + TOP held: boot partition ota_0; restart once TOP is released");
                 buzz(2, 400);
-                if (err == ESP_OK) esp_restart();
+                // GPIO61 is the BOOT strap: a reset while TOP is held would enter ROM download mode.
+                while (gpio_get_level(TOP_GPIO) == 0) vTaskDelay(pdMS_TO_TICKS(20));
+                vTaskDelay(pdMS_TO_TICKS(100));
+                esp_restart();
             }
         } else {
             combo_at = 0;
@@ -144,5 +161,8 @@ static void guard_task(void *arg)
 
 void guard_start(void)
 {
+    // The top key has no board pull-up [measured]; set it here too, in case board init stopped before its step.
+    const gpio_config_t top = {.pin_bit_mask = 1ULL << TOP_GPIO, .mode = GPIO_MODE_INPUT, .pull_up_en = GPIO_PULLUP_ENABLE};
+    gpio_config(&top);
     xTaskCreate(guard_task, "guard", 4096, NULL, 5, NULL);
 }

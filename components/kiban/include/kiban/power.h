@@ -39,7 +39,9 @@ esp_sleep_wakeup_cause_t kiban_power_light_sleep(const kiban_wake_cfg_t *wake);
 // Hardware power-off via the power-switch chip. On battery it does not return. Returns
 // ESP_ERR_TIMEOUT after max_ms when external power keeps the board on (caller then falls back,
 // e.g. to deep sleep with POWER wake). Call kiban_power_quiesce() and put the panel to sleep first.
-// Plus: 100 ms high / 100 ms low pulses on TCA P13 (idle low), the vendor's sequence.
+// Plus: 100 ms high / 100 ms low pulses on TCA P13 (idle low), the vendor's sequence. The panel rails are forced
+// off first and the call is refused if that fails; never call it while kiban_panel_submit() runs in another task
+// (the refresh could power the rails up again).
 esp_err_t kiban_power_off(uint32_t max_ms);
 
 #if !CONFIG_KIBAN_BOARD_EINK4PLUS
