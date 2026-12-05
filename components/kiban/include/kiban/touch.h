@@ -1,6 +1,8 @@
-// CST816S capacitive touch controller at 0x15 (Metalio E-Ink 4).
-// Native coordinates are portrait 480x800; the cover's three virtual keys report y beyond the panel
-// (vendor: HOME (80,900), NEXT (240,900), PREV (400,900)).
+// Capacitive touch. E-Ink 4: CST816S at 0x15, portrait 480x800; the cover's three virtual keys report y beyond
+// the panel (vendor: HOME (80,900), NEXT (240,900), PREV (400,900)).
+// E-Ink 4 Plus: FT6336U at 0x38, portrait 684x1216 (x 0..683, y 0..1215); cover keys at y = 1600, x = 100 / 200 /
+// 300 [measured] research/005. Its reset line (TCA P12) is shared with the modem and camera, so
+// kiban_touch_sleep() and kiban_touch_reset() return ESP_ERR_NOT_SUPPORTED there (the vendor does the same).
 #pragma once
 
 #include <stdbool.h>
@@ -39,7 +41,7 @@ kiban_cover_key_t kiban_touch_cover_key(uint16_t x, uint16_t y);
 esp_err_t kiban_touch_init(void);
 // One read of the report registers. ESP_ERR_INVALID_RESPONSE / timeout while idle is normal (NACK).
 esp_err_t kiban_touch_read(kiban_touch_point_t *out);
-// INT line level (GPIO1, active low while a report is pending).
+// INT line level (E-Ink 4 GPIO1, Plus GPIO5; active low while a report is pending).
 bool kiban_touch_int_active(void);
 esp_err_t kiban_touch_sleep(void);   // 0xA5 = 0x03; wake needs kiban_touch_reset()
 esp_err_t kiban_touch_reset(void);   // reset pulse via TCA9555 P1.1, then 120 ms settle

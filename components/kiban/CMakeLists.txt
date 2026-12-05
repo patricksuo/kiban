@@ -7,7 +7,7 @@ set(panel "")
 
 if(IDF_TARGET STREQUAL "esp32s31")
     set(priv_req log freertos esp_timer heap esp_system esp_hw_support esp_driver_gptimer esp_driver_dma
-                 esp_hal_lcd esp_hal_rmt esp_hal_gpio esp_mm)
+                 esp_hal_lcd esp_hal_i2s esp_hal_rmt esp_hal_gpio esp_mm)
 else()
     set(priv_req log freertos esp_timer esp_driver_spi heap esp_driver_i2s esp_driver_uart esp_hal_usb)
 endif()
@@ -17,14 +17,14 @@ if(NOT CMAKE_BUILD_EARLY_EXPANSION)
         set(board "eink4")
         list(APPEND srcs "src/board/eink4/board.c" "src/board/eink4/epd.c" "src/board/eink4/touch.c"
                          "src/board/eink4/sdcard.c" "src/board/eink4/haptic.c" "src/board/eink4/audio.c"
-                         "src/board/eink4/power.c")
+                         "src/board/eink4/power.c" "src/board/eink4/keys_hw.c")
     elseif(CONFIG_KIBAN_BOARD_EINK4PLUS)
         set(board "eink4plus")
         set(panel "src/panel/plus_power.c" "src/panel/plus_bus.c" "src/panel/plus_engine.c"
                   "src/panel/phase_gen.c" "src/panel/plus_waveforms.c" "src/panel/plus_requirements.c")
         list(APPEND srcs "src/board/eink4plus/board.c" "src/board/eink4plus/touch.c"
                          "src/board/eink4plus/haptic.c" "src/board/eink4plus/power.c"
-                         "src/board/eink4plus/stubs.c" ${panel})
+                         "src/board/eink4plus/keys_hw.c" "src/board/eink4plus/stubs.c" ${panel})
     else()
         message(FATAL_ERROR "kiban: no board selected (CONFIG_KIBAN_BOARD_*)")
     endif()

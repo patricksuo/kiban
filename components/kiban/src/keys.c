@@ -1,11 +1,9 @@
+// Key events: debounce and long press here, raw sampling per board (keys_hw.h, design/005 §2.1).
 #include "kiban/keys.h"
 
-#include "driver/gpio.h"
 #include "esp_check.h"
-#include "kiban/board.h"
-#include "kiban/ioexp.h"
 #include "kiban/touch.h"
-#include "pins.h"
+#include "keys_hw.h"
 
 static const char *TAG = "kiban.keys";
 
@@ -24,9 +22,7 @@ esp_err_t kiban_keys_init(const kiban_keys_cfg_t *cfg)
     s_cfg = cfg ? *cfg : d;
     if (!s_cfg.debounce_ms) s_cfg.debounce_ms = d.debounce_ms;
     if (!s_cfg.long_ms) s_cfg.long_ms = d.long_ms;
-    const gpio_config_t io = {.pin_bit_mask = (1ULL << KIBAN_PIN_BOOT_KEY) | (1ULL << KIBAN_PIN_POWER_KEY),
-                              .mode = GPIO_MODE_INPUT, .pull_up_en = GPIO_PULLUP_ENABLE};
-    ESP_RETURN_ON_ERROR(gpio_config(&io), TAG, "gpio");   // GPIO0 has no external pull-up [measured]
+    ESP_RETURN_ON_ERROR(kiban_keys_hw_init(), TAG, "key pins");
     if (s_cfg.cover_keys) ESP_RETURN_ON_ERROR(kiban_touch_init(), TAG, "touch");
     for (int i = 0; i < KIBAN_KEY_COUNT; i++) s_k[i] = (key_state_t){0};
     s_init = true;
@@ -35,17 +31,12 @@ esp_err_t kiban_keys_init(const kiban_keys_cfg_t *cfg)
 
 static void sample(bool raw[KIBAN_KEY_COUNT])
 {
-    for (int i = 0; i < KIBAN_KEY_COUNT; i++) raw[i] = false;
-    raw[KIBAN_KEY_POWER] = gpio_get_level(KIBAN_PIN_POWER_KEY) == 0;
-    raw[KIBAN_KEY_AI] = gpio_get_level(KIBAN_PIN_BOOT_KEY) == 0;
-    uint16_t in;
-    if (kiban_ioexp_read16(KIBAN_IOEXP_REG_INPUT, &in) == ESP_OK) {
-        raw[KIBAN_KEY_VOL_UP] = !((in >> KIBAN_IOEXP_VOL_UP) & 1);
-        raw[KIBAN_KEY_VOL_DOWN] = !((in >> KIBAN_IOEXP_VOL_DOWN) & 1);
-    } else {   // keep the previous raw state on an isolated read failure
-        raw[KIBAN_KEY_VOL_UP] = s_k[KIBAN_KEY_VOL_UP].raw;
-        raw[KIBAN_KEY_VOL_DOWN] = s_k[KIBAN_KEY_VOL_DOWN].raw;
+    bool prev[KIBAN_KEY_COUNT];
+    for (int i = 0; i < KIBAN_KEY_COUNT; i++) {
+        raw[i] = false;
+        prev[i] = s_k[i].raw;
     }
+    kiban_keys_hw_sample(raw, prev);
     if (s_cfg.cover_keys) {
         kiban_touch_point_t p;
         if (kiban_touch_read(&p) == ESP_OK && p.fingers) {   // NACK while untouched = no key

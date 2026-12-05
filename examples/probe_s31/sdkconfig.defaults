@@ -19,3 +19,11 @@ CONFIG_ESP_PHY_CALIBRATION_AND_DATA_STORAGE=n
 CONFIG_BOOTLOADER_REGION_PROTECTION_ENABLE=n
 # Flash in QIO: the bootloader sets the QE bit and switches SPI0 to quad I/O (research/007 section 7).
 CONFIG_ESPTOOLPY_FLASHMODE_QIO=y
+# Required by kiban's Plus panel driver (design/005 §1.2): it restarts DMA from timer ISRs.
+CONFIG_GDMA_CTRL_FUNC_IN_IRAM=y
+CONFIG_GDMA_ISR_HANDLER_IN_IRAM=y
+CONFIG_GPTIMER_ISR_HANDLER_IN_IRAM=y
+# A crash must reboot into the boot-time rails-off path, never halt.
+CONFIG_ESP_SYSTEM_PANIC_PRINT_REBOOT=y
+# 1 ms ticks for the panel driver's bounded waits.
+CONFIG_FREERTOS_HZ=1000

@@ -1,6 +1,9 @@
-// Debounced key events for every input key on the Metalio E-Ink 4. Polling only: TCA9555 P1.2 toggles on
-// its own and pulses the expander INT (GPIO2), so GPIO2 is unusable as an interrupt or wake source
-// [measured] research/003 P7. Call kiban_keys_poll() every 10-20 ms from one task.
+// Debounced key events for every input key, same names on both boards. Polling only: on the E-Ink 4 TCA9555
+// P1.2 toggles on its own and pulses the expander INT (GPIO2), so GPIO2 is unusable as an interrupt or wake
+// source [measured] research/003 P7 (on the Plus not yet known, design/005 §7). Call kiban_keys_poll() every
+// 10-20 ms from one task.
+// Pins: E-Ink 4 in the list below; Plus POWER TCA P17, AI = top key GPIO61, VOL+ P10, VOL- P11, cover keys from
+// the FT6336U at y = 1600 (research/005).
 #pragma once
 
 #include <stdbool.h>
@@ -17,9 +20,9 @@ typedef enum {
     KIBAN_KEY_AI,          // GPIO0 (BOOT strap): internal pull-up, active low, never driven
     KIBAN_KEY_VOL_UP,      // TCA9555 P1.0, active low
     KIBAN_KEY_VOL_DOWN,    // TCA9555 P0.7, active low
-    KIBAN_KEY_COVER_LEFT,  // touch (80,900)
-    KIBAN_KEY_COVER_MIDDLE,// touch (400,900)
-    KIBAN_KEY_COVER_RIGHT, // touch (240,900)
+    KIBAN_KEY_COVER_LEFT,  // touch (80,900); Plus (100,1600)
+    KIBAN_KEY_COVER_MIDDLE,// touch (400,900); Plus (200,1600)
+    KIBAN_KEY_COVER_RIGHT, // touch (240,900); Plus (300,1600)
     KIBAN_KEY_COUNT
 } kiban_key_t;
 

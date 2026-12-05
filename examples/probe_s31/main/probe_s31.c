@@ -1,7 +1,9 @@
-// kiban probe for the Metalio E-Ink 4 Plus (ESP32-S31): first look at the board from a serial console.
-// Read-only on every chip except the motor bit (TCA9555 P03, guide command): no other TCA9555 writes, no charger writes, no panel power (TPS65185),
-// no shared-rail or shared-reset changes, no power-off pulses, no NVS. The only bus writes are I2C register
-// pointers for reads. Pins and addresses: vendor config.h (github.com/CloudZao/Metalio-E-INK4-Plus, MIT).
+// kiban probe for the Metalio E-Ink 4 Plus (ESP32-S31): the board from a serial console, through kiban's public API
+// where kiban has one (board, keys, touch, haptic, power) and raw I2C reads elsewhere.
+// Writes: kiban_board_init() only (design/005 §4.1: panel bus pins safe, GPIO36 high, TCA9555 port 0 P00..P03 low
+// and P05 on if off), and the motor bit (TCA P03) through kiban_haptic_pulse(). No port 1 writes, no charger
+// writes, no panel power-up, no power-off pulses, no NVS. Raw reads use one-shot device handles; the expander is
+// read through kiban (its only owner).
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -20,20 +22,18 @@
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "kiban/board.h"
+#include "kiban/haptic.h"
+#include "kiban/ioexp.h"
+#include "kiban/keys.h"
+#include "kiban/power.h"
+#include "kiban/touch.h"
 
-#define PIN_SDA        0
-#define PIN_SCL        1
 #define PIN_IOEXP_INT  2
 #define PIN_TOUCH_INT  5
 #define PIN_BOOT_KEY   61
 
-#define ADDR_TOUCH   0x38
-#define ADDR_IMU     0x19
-#define ADDR_IOEXP   0x20
-#define ADDR_RTC     0x51
 #define ADDR_GAUGE   0x55
-#define ADDR_TPS     0x68
-#define ADDR_CHARGER 0x6B
 
 static const char *TAG = "probe_s31";
 static i2c_master_bus_handle_t s_bus;
@@ -51,7 +51,7 @@ static const char *known_name(uint8_t a)
     return "unknown";
 }
 
-// One-shot device handle per transfer: the probe is slow-path only.
+// One-shot device handle per transfer: the probe is slow-path only. Reads only.
 static esp_err_t rd(uint8_t addr, uint8_t reg, uint8_t *buf, size_t n)
 {
     i2c_device_config_t dc = {.dev_addr_length = I2C_ADDR_BIT_LEN_7, .device_address = addr, .scl_speed_hz = 100000};
@@ -86,6 +86,22 @@ static int cmd_info(int argc, char **argv)
     return 0;
 }
 
+static int cmd_board(int argc, char **argv)
+{
+    (void)argc; (void)argv;
+    const kiban_board_boot_info_t b = kiban_board_boot_info();
+    bool usb = false, vbus = false;
+    const esp_err_t ue = kiban_board_usb_on_esp(&usb), ve = kiban_power_usb_poll(&vbus);
+    printf("board %s, i2c %lu Hz, battery %.0f mAh, charger policy %s\n", kiban_board_name(),
+           (unsigned long)kiban_board_i2c_hz(), (double)kiban_board_battery_mah(),
+           kiban_board_charger_ok() ? "applied" : "not applied (read only)");
+    printf("expander before init: output 0x%04x config 0x%04x (%s), reset reason %d\n", b.ioexp_output, b.ioexp_config,
+           b.ioexp_valid ? "valid" : "not read", b.reset_reason);
+    printf("usb on esp: %s (%s), vbus: %s (%s)\n", usb ? "yes" : "no", esp_err_to_name(ue), vbus ? "yes" : "no",
+           esp_err_to_name(ve));
+    return 0;
+}
+
 static int cmd_scan(int argc, char **argv)
 {
     (void)argc; (void)argv;
@@ -114,10 +130,10 @@ static int cmd_tca(int argc, char **argv)
     (void)argc; (void)argv;
     static const char *names[] = {"input", "output", "polarity", "config"};
     for (int i = 0; i < 4; i++) {
-        uint8_t b[2];
-        esp_err_t err = rd(ADDR_IOEXP, (uint8_t)(i * 2), b, 2);
+        uint16_t v;
+        esp_err_t err = kiban_ioexp_read16((uint8_t)(i * 2), &v);
         if (err != ESP_OK) { printf("%s: %s\n", names[i], esp_err_to_name(err)); continue; }
-        print_bits(names[i], (uint16_t)(b[0] | b[1] << 8));
+        print_bits(names[i], v);
     }
     printf("config 1 = input. P00 VCOM_CTRL, P01 TPS PWRUP, P02 TPS WAKEUP, P03 motor, P04 amp, P05 cam/screen rail,\n"
            "P07 TPS PWR_GOOD, P10 vol+, P11 vol-, P12 touch/4G reset, P13 power-off pulse, P14 4G/BT/amp rail,\n"
@@ -159,8 +175,8 @@ static int cmd_gauge(int argc, char **argv)
     return 0;
 }
 
-// keys <seconds>: prints every change of the TCA9555 inputs, BOOT (GPIO61) and the two interrupt lines.
-static int cmd_keys(int argc, char **argv)
+// lines <seconds>: prints every change of the TCA9555 inputs, BOOT (GPIO61) and the two interrupt lines.
+static int cmd_lines(int argc, char **argv)
 {
     int secs = argc > 1 ? atoi(argv[1]) : 10;
     if (secs < 1 || secs > 120) secs = 10;
@@ -168,9 +184,9 @@ static int cmd_keys(int argc, char **argv)
     int64_t end = esp_timer_get_time() + (int64_t)secs * 1000000;
     printf("watching for %d s: press keys now\n", secs);
     while (esp_timer_get_time() < end) {
-        uint8_t b[2] = {0xff, 0xff};
-        if (rd(ADDR_IOEXP, 0, b, 2) != ESP_OK) b[0] = b[1] = 0xee;
-        uint32_t now = (uint32_t)(b[0] | b[1] << 8) | (uint32_t)gpio_get_level(PIN_BOOT_KEY) << 16 |
+        uint16_t in = 0xeeee;
+        kiban_ioexp_read16(KIBAN_IOEXP_REG_INPUT, &in);
+        uint32_t now = (uint32_t)in | (uint32_t)gpio_get_level(PIN_BOOT_KEY) << 16 |
                        (uint32_t)gpio_get_level(PIN_IOEXP_INT) << 17 | (uint32_t)gpio_get_level(PIN_TOUCH_INT) << 18;
         if (now != last) {
             printf("%7lld ms  tca 0x%04lx  boot61=%lu ioexp_int=%lu touch_int=%lu\n",
@@ -183,28 +199,54 @@ static int cmd_keys(int argc, char **argv)
     return 0;
 }
 
-// touch <seconds>: FT6336U identity, then points while the screen (or a bezel key) is touched.
+// keys <seconds>: kiban_keys_poll() events (all seven keys, cover keys through touch).
+static int cmd_keys(int argc, char **argv)
+{
+    static const char *KEY[] = {"POWER", "AI(top)", "VOL+", "VOL-", "COVER_LEFT", "COVER_MIDDLE", "COVER_RIGHT"};
+    static const char *ACT[] = {"press", "long", "release"};
+    int secs = argc > 1 ? atoi(argv[1]) : 10;
+    if (secs < 1 || secs > 120) secs = 10;
+    static bool init;
+    if (!init) {
+        esp_err_t err = kiban_keys_init(NULL);
+        if (err != ESP_OK) { printf("keys init: %s\n", esp_err_to_name(err)); return 1; }
+        init = true;
+    }
+    printf("key events for %d s\n", secs);
+    const int64_t end = esp_timer_get_time() + (int64_t)secs * 1000000;
+    while (esp_timer_get_time() < end) {
+        kiban_key_event_t ev[8];
+        const size_t n = kiban_keys_poll(esp_timer_get_time(), ev, 8);
+        for (size_t i = 0; i < n; i++)
+            printf("%7lld ms  %-12s %s%s\n", (long long)(ev[i].t_us / 1000), KEY[ev[i].key], ACT[ev[i].action],
+                   ev[i].after_long ? " (after long)" : "");
+        vTaskDelay(pdMS_TO_TICKS(15));
+    }
+    return 0;
+}
+
+// touch <seconds>: FT6336U identity, then points (kiban_touch_read) while the screen or a cover key is touched.
 static int cmd_touch(int argc, char **argv)
 {
     int secs = argc > 1 ? atoi(argv[1]) : 10;
     if (secs < 1 || secs > 120) secs = 10;
+    esp_err_t err = kiban_touch_init();
+    if (err != ESP_OK) { printf("touch init: %s\n", esp_err_to_name(err)); return 1; }
     uint8_t id[6];
-    if (rd(ADDR_TOUCH, 0xA1, id, 6) == ESP_OK)
-        printf("lib ver %02x%02x, chip id 0x%02x, ctpm fw?, fw ver 0x%02x, vendor 0x%02x\n", id[0], id[1], id[2],
-               id[5], id[3]);
+    if (rd(0x38, 0xA1, id, 6) == ESP_OK)
+        printf("lib ver %02x%02x, chip id 0x%02x, fw ver 0x%02x, vendor 0x%02x\n", id[0], id[1], id[2], id[5], id[3]);
     else
         printf("touch did not answer (it may sleep until touched)\n");
-    uint8_t ex[4];
-    if (rd(ADDR_TOUCH, 0xA6, ex, 3) == ESP_OK) printf("0xA6 fw 0x%02x, 0xA7 0x%02x, 0xA8 vendor 0x%02x\n", ex[0], ex[1], ex[2]);
     int64_t end = esp_timer_get_time() + (int64_t)secs * 1000000;
     int lx = -1, ly = -1, ln = -1;
     printf("touch for %d s\n", secs);
     while (esp_timer_get_time() < end) {
-        uint8_t p[5];
-        if (rd(ADDR_TOUCH, 0x02, p, 5) == ESP_OK) {
-            int n = p[0] & 0x0f, x = (p[1] & 0x0f) << 8 | p[2], y = (p[3] & 0x0f) << 8 | p[4];
+        kiban_touch_point_t p;
+        if (kiban_touch_read(&p) == ESP_OK) {
+            const int n = p.fingers, x = p.x, y = p.y;
             if (n != ln || (n && (x != lx || y != ly))) {
-                if (n) printf("%7lld ms  n=%d  x=%d y=%d  event=%d\n", (long long)(esp_timer_get_time() / 1000), n, x, y, p[1] >> 6);
+                if (n) printf("%7lld ms  n=%d  x=%d y=%d  event=%d  cover=%d\n", (long long)(esp_timer_get_time() / 1000),
+                              n, x, y, (int)p.event, (int)kiban_touch_cover_key(p.x, p.y));
                 else printf("%7lld ms  released\n", (long long)(esp_timer_get_time() / 1000));
                 lx = x; ly = y; ln = n;
             }
@@ -214,20 +256,10 @@ static int cmd_touch(int argc, char **argv)
     return 0;
 }
 
-// Motor on TCA9555 P03 (high = on). The only expander write in the probe: P03 is already an output with the
-// stock settings, and only its output-latch bit changes.
 static void buzz(int ms)
 {
-    uint8_t b[2];
-    if (rd(ADDR_IOEXP, 2, b, 2) != ESP_OK) return;
-    i2c_device_config_t dc = {.dev_addr_length = I2C_ADDR_BIT_LEN_7, .device_address = ADDR_IOEXP, .scl_speed_hz = 100000};
-    i2c_master_dev_handle_t dev;
-    if (i2c_master_bus_add_device(s_bus, &dc, &dev) != ESP_OK) return;
-    uint8_t on[2] = {2, (uint8_t)(b[0] | 0x08)}, off[2] = {2, (uint8_t)(b[0] & ~0x08)};
-    i2c_master_transmit(dev, on, 2, 50);
-    vTaskDelay(pdMS_TO_TICKS(ms));
-    i2c_master_transmit(dev, off, 2, 50);
-    i2c_master_bus_rm_device(dev);
+    esp_err_t err = kiban_haptic_pulse((uint32_t)ms);
+    if (err != ESP_OK) ESP_LOGW(TAG, "motor: %s", esp_err_to_name(err));
 }
 
 static bool boot_pressed(void) { return gpio_get_level(PIN_BOOT_KEY) == 0; }
@@ -235,15 +267,15 @@ static bool boot_pressed(void) { return gpio_get_level(PIN_BOOT_KEY) == 0; }
 // First point of the next touch; waits without a time limit, returns after release.
 static void wait_touch(int *x, int *y)
 {
-    uint8_t p[5];
+    kiban_touch_point_t p;
     for (;;) {
-        if (rd(ADDR_TOUCH, 0x02, p, 5) == ESP_OK && (p[0] & 0x0f)) break;
+        if (kiban_touch_read(&p) == ESP_OK && p.fingers) break;
         vTaskDelay(pdMS_TO_TICKS(20));
     }
-    *x = (p[1] & 0x0f) << 8 | p[2];
-    *y = (p[3] & 0x0f) << 8 | p[4];
+    *x = p.x;
+    *y = p.y;
     for (;;) {
-        if (rd(ADDR_TOUCH, 0x02, p, 5) == ESP_OK && !(p[0] & 0x0f)) break;
+        if (kiban_touch_read(&p) == ESP_OK && !p.fingers) break;
         vTaskDelay(pdMS_TO_TICKS(20));
     }
 }
@@ -254,6 +286,8 @@ static int cmd_guide(int argc, char **argv)
     (void)argc; (void)argv;
     static const char *touch_steps[] = {"screen top-left corner", "screen bottom-right corner", "bezel key left",
                                         "bezel key middle", "bezel key right"};
+    esp_err_t err = kiban_touch_init();
+    if (err != ESP_OK) { printf("touch init: %s\n", esp_err_to_name(err)); return 1; }
     printf("step 1: top key\n");
     while (!boot_pressed()) vTaskDelay(pdMS_TO_TICKS(10));
     int64_t t = esp_timer_get_time();
@@ -271,6 +305,13 @@ static int cmd_guide(int argc, char **argv)
     return 0;
 }
 
+static int cmd_buzz(int argc, char **argv)
+{
+    int ms = argc > 1 ? atoi(argv[1]) : 50;
+    buzz(ms);
+    return 0;
+}
+
 static int cmd_reboot(int argc, char **argv)
 {
     (void)argc; (void)argv;
@@ -283,17 +324,11 @@ void app_main(void)
     // If the stock bootloader has rollback enabled and this image is pending, confirm it.
     esp_ota_mark_app_valid_cancel_rollback();
 
-    // Inputs only. BOOT (a strapping pin, pressed = low) has no board pull-up: without the internal one it
-    // read 0 whether pressed or not (measured).
-    gpio_config_t in = {.pin_bit_mask = 1ULL << PIN_IOEXP_INT | 1ULL << PIN_TOUCH_INT, .mode = GPIO_MODE_INPUT};
+    esp_err_t err = kiban_board_init(NULL);
+    if (err != ESP_OK) ESP_LOGE(TAG, "board init: %s", esp_err_to_name(err));
+    s_bus = kiban_board_i2c();
+    gpio_config_t in = {.pin_bit_mask = 1ULL << PIN_TOUCH_INT, .mode = GPIO_MODE_INPUT};
     gpio_config(&in);
-    gpio_config_t boot = {.pin_bit_mask = 1ULL << PIN_BOOT_KEY, .mode = GPIO_MODE_INPUT, .pull_up_en = GPIO_PULLUP_ENABLE};
-    gpio_config(&boot);
-
-    i2c_master_bus_config_t bc = {.i2c_port = 0, .sda_io_num = PIN_SDA, .scl_io_num = PIN_SCL,
-                                  .clk_source = I2C_CLK_SRC_DEFAULT, .glitch_ignore_cnt = 7};
-    esp_err_t err = i2c_new_master_bus(&bc, &s_bus);
-    if (err != ESP_OK) ESP_LOGE(TAG, "i2c bus: %s", esp_err_to_name(err));
 
     esp_console_repl_t *repl = NULL;
     esp_console_repl_config_t rc = ESP_CONSOLE_REPL_CONFIG_DEFAULT();
@@ -304,12 +339,15 @@ void app_main(void)
     esp_console_register_help_command();
     const esp_console_cmd_t cmds[] = {
         {.command = "info", .help = "chip, memory, app, partition", .func = cmd_info},
+        {.command = "board", .help = "kiban board: name, boot info, USB routing, VBUS", .func = cmd_board},
         {.command = "scan", .help = "I2C scan", .func = cmd_scan},
         {.command = "tca", .help = "TCA9555 registers (read only)", .func = cmd_tca},
         {.command = "rd", .help = "rd <addr> <reg> [count]: read I2C registers", .func = cmd_rd},
         {.command = "gauge", .help = "BQ27220 standard commands", .func = cmd_gauge},
-        {.command = "keys", .help = "keys [s]: print key / interrupt line changes", .func = cmd_keys},
+        {.command = "lines", .help = "lines [s]: print expander input / interrupt line changes", .func = cmd_lines},
+        {.command = "keys", .help = "keys [s]: kiban key events", .func = cmd_keys},
         {.command = "touch", .help = "touch [s]: FT6336U id and points", .func = cmd_touch},
+        {.command = "buzz", .help = "buzz [ms]: motor pulse", .func = cmd_buzz},
         {.command = "guide", .help = "top key, then five touches, in order, no time limit; buzz = recorded", .func = cmd_guide},
         {.command = "reboot", .help = "software reset", .func = cmd_reboot},
     };
