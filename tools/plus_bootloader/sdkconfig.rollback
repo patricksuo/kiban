@@ -1,0 +1,3 @@
+# Added on top of sdkconfig.defaults for the rollback bootloader (kiban design/006 §9).
+CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y
+# CONFIG_BOOTLOADER_APP_ANTI_ROLLBACK is not set

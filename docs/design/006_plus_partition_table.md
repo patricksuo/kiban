@@ -236,89 +236,78 @@ esptool --port /dev/cu.usbmodem1101 --before no-reset --after watchdog-reset ver
 - The stock app, `model`, `resources` and `font_data` are gone from the unit; restoring them = §6.4.
 
 
-## 9. Rollback bootloader (Q1) — draft for discussion, 2026-12-06
+## 9. Rollback bootloader (Q1) — plan, 2026-12-06 (not written to a device yet)
 
-Nothing here has been run. Purpose: let the bootloader send an update that does not confirm itself back to the other
-slot, as on the E-Ink 4 (design/003 §5 Q1), before bunko's updates are allowed on the Plus (bunko 021 §16).
+Purpose: let the bootloader send an update that does not confirm itself back to the other slot, as on the E-Ink 4
+(design/003 §5 Q1), before bunko's updates are allowed on the Plus (bunko 021 §16). Reviewed once (Gemini 4 Neon);
+its findings are folded in.
 
-### 9.1 The image
+### 9.1 The image: `tools/plus_bootloader/`
 
-- Same project and IDF as today's bootloader (`ourbl_qio_0x2000.bin`, IDF 6.1.1, 21,536 B, SHA-256 `b7b039e2…` in
-  `ebook/vendor/metalio-plus-stock/SHA256SUMS`), one setting changed. Defaults:
+- A stub IDF 6.1.1 project whose only purpose is its bootloader: `sdkconfig.defaults` (QIO, 80 MHz, 16 MB,
+  partition table at 0x8000, `CONFIG_BOOTLOADER_REGION_PROTECTION_ENABLE=n`, watchdog 9 s,
+  `CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y`, rollback off) and `sdkconfig.rollback` (rollback on, anti-rollback off).
+  `build.sh norollback|rollback OUTDIR` builds out of tree; `compare.py A B` compares two images.
+- **Reproducibility (checked 2026-12-06):** `build.sh norollback` gives an image equal to today's
+  `ourbl_qio_0x2000.bin` (21,536 B, SHA-256 `b7b039e2…`) **under the mask** of what changes with every build:
+  `esp_bootloader_desc.date_time` (24 B at 0x48), the checksum byte (last byte before the SHA-256) and the appended
+  SHA-256 (last 32 B). The date stays in the image on purpose: the boot banner shows which bootloader runs.
+- **Rollback image (built 2026-12-06):** sdkconfig differs from the no-rollback one only by
+  `CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y` / `# CONFIG_BOOTLOADER_APP_ANTI_ROLLBACK is not set` (and their
+  `CONFIG_APP_*` compatibility aliases). 21,632 B (limit 0x6000 = 24,576 B). `esptool image-info`: ESP32-S31 (chip
+  id 32), **flash mode DIO in the header** (the ROM starts in DIO; the bootloader switches to QIO itself), 80 MHz,
+  16 MB, 3 segments, checksum and SHA-256 valid. The image written must be a fresh build from this recipe, compared
+  again (`compare.py` against the no-rollback build differs only in the rollback code) and its SHA-256 recorded next
+  to the other bootloader files in `ebook/vendor/metalio-plus-stock/SHA256SUMS` before the write.
 
-  ```
-  CONFIG_ESPTOOLPY_FLASHMODE_QIO=y
-  CONFIG_ESPTOOLPY_FLASHFREQ_80M=y
-  CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
-  CONFIG_BOOTLOADER_REGION_PROTECTION_ENABLE=n   # stock app faults on core 0 without it (research/005)
-  CONFIG_BOOTLOADER_WDT_TIME_MS=9000
-  CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y        # the change
-  CONFIG_BOOTLOADER_APP_ANTI_ROLLBACK=n
-  ```
-- Size limit 0x6000 B (0x2000–0x7FFF); expected about +1 KB over today's.
-- **Reproducibility:** today's bootloader was built from a scratch project whose defaults live only in the session
-  scratchpad (`bl_qio.defaults`, `bl_extra.defaults`). Before building the new one, the recipe moves into this repo
-  (proposed `tools/plus_bootloader/`: a minimal project + `sdkconfig.defaults` + a README with the build command),
-  and building it **without** the rollback line must reproduce `ourbl_qio_0x2000.bin` byte for byte. That proves
-  the recipe; the rollback build differs from it by that one setting only.
-- Before anything is written: `esptool image-info` of the new image (chip esp32s31, QIO, 80 MHz, 16 MB, segments
-  inside the bootloader's RAM regions, checksum and SHA-256 valid) and a diff of the two sdkconfigs that shows only
-  the rollback lines.
+### 9.2 No test from RAM; the safety net is ROM download by keys
 
-### 9.2 Testing it before it is written: load-ram `[to-verify]`
-
-- `esptool --port /dev/cu.usbmodem1101 --no-stub load-ram <bootloader.bin>` loads an image's segments into RAM over
-  the ROM download protocol and jumps to its entry point. esptool 5.x has the command and an S31 target
-  (`targets/esp32s31.py`); whether the S31 ROM accepts the bootloader's segment addresses from download mode (the
-  ROM's own download buffers may overlap them) is **not known**: the first step is to try it with today's bootloader
-  (`ourbl_qio_0x2000.bin`) and see it boot bunko. If that fails, load-ram is not available and §9.3 runs without it.
-- If it works, running the new bootloader from RAM proves: the build runs on this chip; it reads table v2 and
-  otadata from flash; it boots the selected slot; with the rollback setting it turns a NEW slot into PENDING_VERIFY
-  and an unconfirmed one into ABORTED (the design/003 §5 Q1 test, run with the bootloader in RAM). It does **not**
-  prove the flash copy: that the ROM loads it from 0x2000 (header, checksum) — covered by verify-flash and
-  image-info. Note: the bootloader reads its own header from flash at 0x2000 (`bootloader_init.c:49`), i.e. today's
-  header while it runs from RAM; both are QIO / 80 MHz / 16 MB, so this does not change what is tested.
-- Nothing is written by load-ram; a failure ends with a reset into today's bootloader.
+- `esptool load-ram` cannot run this bootloader from download mode: its segments are linked into
+  0x2f0696b0–0x2f07afb0, the ROM's download-mode buffers (IDF `bootloader.memory.ld`); load-ram does not attach the
+  flash the bootloader reads first; and the ROM's bootloader offset is set only by a normal flash boot. Even when
+  run, it would not show that the ROM loads the flash copy, nor an automatic rollback (the next reset runs the flash
+  bootloader). So the new image cannot be tried before it is written.
+- **Precondition, met 2026-12-06:** ROM download by keys from a real power-off is repeatable (3/3, research/005):
+  power off; hold the top key; POWER ~3 s; top key 2 s more. It does not depend on anything in flash, so it reaches
+  the ROM even with a broken bootloader at 0x2000. (Whether the ROM stays reachable over USB *without* the keys
+  while a bad bootloader resets in a loop is still not known and is not relied on.)
 
 ### 9.3 Writing it
 
-One esptool session, nothing else written:
-1. `esptool … --after no-reset read-flash 0x2000 0x6000 pre_bl.bin` — compare with `ourbl_qio_0x2000.bin` (padded
-   0xFF); a mismatch stops here.
-2. `esptool … --before no-reset --after no-reset write-flash 0x2000 <new bootloader.bin>`
-3. `esptool … --before no-reset --after no-reset verify-flash 0x2000 <new bootloader.bin>`
-4. Only if 3 passes: `esptool … --before no-reset --after watchdog-reset verify-flash 0x2000 <new bootloader.bin>` —
-   the board boots on the new bootloader.
+`P=/dev/cu.usbmodem1101`, `BL=<fresh rollback build>`, `OLD=ebook/vendor/metalio-plus-stock/ourbl_qio_0x2000.bin`.
+All commands keep the flasher stub between steps (`--after no-reset-stub`; esptool's `no-reset` would exit it) and
+never let esptool rewrite the image header (`keep`). Never `--baud 921600`, never `idf.py flash`.
 
-Write time is well under a second (6 sectors). Never `--baud 921600`, never `idf.py flash`.
+```
+esptool --port $P --after no-reset-stub read-flash 0x2000 0x6000 pre_bl.bin
+#   pre_bl.bin must equal OLD followed by 0xFF up to 0x6000; otherwise stop
+esptool --port $P --before no-reset --after no-reset-stub write-flash \
+        --flash-mode keep --flash-freq keep --flash-size keep 0x2000 $BL
+esptool --port $P --before no-reset --after no-reset-stub verify-flash 0x2000 $BL
+#   only if verify passed:
+esptool --port $P --before no-reset --after watchdog-reset verify-flash 0x2000 $BL
+```
+
+The write itself is 6 sectors, well under a second. The board then boots on the new bootloader.
 
 ### 9.4 Failure points
 
 | Where | State | Recovery |
 |---|---|---|
-| 1 (read) | nothing written | — |
-| 2 interrupted (USB unplugged, power lost) | 0x2000–0x7FFF partly old, partly new or erased: the ROM rejects the image (header / checksum) | ROM download over USB, write `ourbl_qio_0x2000.bin` back — see below |
-| 3 fails (written bytes differ) | same as above, but the stub is still connected | write `ourbl_qio_0x2000.bin` back in the same session, verify |
-| 4 boots, bootloader fails (wrong build) | ROM runs it; it resets or hangs | ROM download over USB, write it back |
-| 4 boots, bunko runs | done | §9.5 checks |
+| read, or the comparison fails | nothing written | stop and look |
+| write interrupted (USB or power lost) | 0x2000–0x7FFF partly old / erased / new: the ROM rejects it | key ROM download (§9.2), then write OLD back with the same commands (keep, verify) |
+| verify fails | the stub is still connected | write OLD back in the same session, verify, only then reset |
+| boot: the new bootloader does not boot bunko | ROM runs it; it resets or hangs | key ROM download, write OLD back |
+| boot: bunko runs | done | §9.5 |
 
-**Reaching the ROM with a bad bootloader.** Verified on this unit: esptool reaches the ROM download mode over
-USB-Serial/JTAG while the ROM, our bootloader and bunko run normally (dozens of times, research/005, this document
-§8). **Not verified:** the same while the ROM finds no valid second-stage bootloader. The USB-Serial/JTAG block is
-hardware and the ROM brings it up before it reads flash, and on other ESP32 chips such a board is commonly
-recovered this way `[inference]`; on this unit it has never been tried. There is no recovery bootloader sector
-(eFuse `RECOVERY_BOOTLOADER_FLASH_SECTOR` = 0) and ROM download by keys from power-off is not repeatable
-(research/005). So a bad flash copy of the bootloader is the one state of this whole project whose recovery is
-unproven. Ways to lower that risk, before the write:
-- make ROM download by keys repeatable (research/005 "Next" 1) — the only path independent of the flash contents;
-- prove load-ram (§9.2) so the image itself is known good before it touches flash;
-- keep the write window tiny (one session, no reset until verified, §9.3).
+Leaving download mode after a key entry: `--before no-reset --after watchdog-reset`, only after the top key is
+released (a reset while it is held enters download mode again).
 
 ### 9.5 Checks after
 
-1. The boot log names the new bootloader (its build date / app_elf SHA line) and boots bunko from the selected slot.
-2. design/003 §5 Q1 on the Plus, with a bunko build that has `CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y` (bunko 021
-   §16): put a known build in the other slot, select it (NEW → PENDING_VERIFY), restart before confirming → the
-   bootloader marks it ABORTED and boots the first slot; select it again and let it confirm → VALID, stays.
-3. The stock-app rollback (§6.4) still works with this bootloader: not tested (it would erase bunko); argued from
+1. The boot banner `ESP-IDF v6.1.1 2nd stage bootloader` with the new `compile time`, and bunko from the selected slot.
+2. design/003 §5 Q1 on the Plus with a bunko build that has `CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y` (bunko 021
+   §16): a known build in the other slot, select it (NEW → PENDING_VERIFY), restart before it confirms → ABORTED and
+   back to the first slot; select it again and let it confirm → VALID.
+3. The stock-app rollback (§6.4) under this bootloader: not tested (it would erase bunko); argued from
    `REGION_PROTECTION=n` being unchanged.
