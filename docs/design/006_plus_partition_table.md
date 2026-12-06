@@ -319,5 +319,16 @@ released (a reset while it is held enters download mode again).
   recipe's no-rollback build under the mask apart from the rollback code) written and verified in the stub, then a
   watchdog reset. Boot banner `ESP-IDF v6.1.1 2nd stage bootloader`, `compile time Dec  6 2026 12:30:41`; bunko loaded
   from `ota_1` and drew Home (recovery + CLEAN, 0 late). Key ROM download was not needed.
-- Next: bunko with `CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y` and the design/003 §5 Q1 rollback test.
+- Rollback test on our unit 2026-12-06, bunko with `CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y` (bunko d555405), console
+  `ota` commands (each console open resets the chip = one boot):
+  - Start: `ota_0` VALID, `ota_1` UNDEFINED. The rollback build written to `ota_0` (esptool, verified) and selected;
+    it booted with `ota_0` still VALID (the entry was already VALID).
+  - Unconfirmed: from `ota_0`, `ota copy` into `ota_1` (erase 6.2 s, write 6.2 s, verify 0.17 s), `ota sel 1` →
+    `ota_1` NEW, `ota arm` (health gate held). Boot → `ota_1` PENDING_VERIFY, not confirmed. Boot → the bootloader
+    went back to `ota_0`: `ota_1` ABORTED, `ota_0` still VALID (untouched). Boot log `[ota_1:PENDING_VERIFY
+    ota_0:VALID]`. Passed.
+  - Confirmed: `ota sel 1` → NEW → boot → "health gate passed: ver 100 confirmed" → VALID; `ota sel 0` → NEW → boot
+    → confirmed → VALID. End state: both slots hold the rollback build, both VALID, booting `ota_0`.
+  - Not covered here: the guard's VOL− + TOP from a PENDING_VERIFY slot (needs the real keys; bunko 021 §16), and
+    bunko's rollback notice (`bk_ota/try` is set only by a real install, not by `ota sel`).
 
