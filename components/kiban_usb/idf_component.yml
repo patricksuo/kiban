@@ -7,4 +7,4 @@ dependencies:
   espressif/esp_tinyusb:
     version: "~2.4.0"
     rules:
-      - if: "target == esp32s3"   # the E-Ink 4 Plus build is a stub (design/005 §3)
+      - if: "target in [esp32s3, esp32s31]"

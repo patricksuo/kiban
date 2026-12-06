@@ -33,8 +33,18 @@ float kiban_board_battery_mah(void) { return KIBAN_BOARD_BATTERY_MAH; }
 esp_err_t kiban_board_usb_on_esp(bool *on_esp)
 {
     ESP_RETURN_ON_FALSE(on_esp, ESP_ERR_INVALID_ARG, TAG, "arg");
-    *on_esp = gpio_get_level(KIBAN_PIN_USB_SW) != 0;   // GPIO36 is configured input+output, so it reads back
+    *on_esp = true;   // both positions of the GPIO36 switch go to the ESP (USB-Serial/JTAG or the HS OTG PHY)
     return ESP_OK;
+}
+
+esp_err_t kiban_board_usb_route_otg(bool otg)
+{
+    return gpio_set_level(KIBAN_PIN_USB_SW, otg ? 0 : 1);   // low = OTG/HS PHY, high = USB-Serial/JTAG
+}
+
+bool kiban_board_usb_routed_otg(void)
+{
+    return gpio_get_level(KIBAN_PIN_USB_SW) == 0;   // GPIO36 is configured input+output, so it reads back
 }
 
 esp_err_t kiban_board_rail_set(kiban_rail_t rail, bool on)

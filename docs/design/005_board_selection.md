@@ -125,9 +125,9 @@ which include `kiban/epd.h` without `sdkconfig.h`, building.
 | `panel.h` | no (004 §5.0) | yes | 004 |
 | `epd.h` | yes | no | |
 | `power.h` | as today | light sleep; `kiban_power_usb_poll()` from the charger's VBUS bit; `kiban_power_prepare()` stops the motor only; no deep sleep, no power-off (§4.5) | |
-| `sdcard.h` | 1-bit | yes (since 2026-12-05, §8); raw access (USB drive mode) not yet | SDMMC slot 0 through the IOMUX, 4-bit: CLK 24, CMD 25, D0–D3 20–23 `[source]` (= the S31's slot-0 IOMUX pins); internal pull-ups; no power-enable, card-detect or LDO line |
+| `sdcard.h` | 1-bit | yes (since 2026-12-05, §8), raw access too (2026-12-06, USB drive mode) | SDMMC slot 0 through the IOMUX, 4-bit: CLK 24, CMD 25, D0–D3 20–23 `[source]` (= the S31's slot-0 IOMUX pins); internal pull-ups; no power-enable, card-detect or LDO line |
 | `audio.h` | BT module | later | same scheme `[source]`: I²S BCLK 42 / WS 43 / DOUT 44 / DIN 45, AT UART TX 39 / RX 38, amp enable P04, amp and BT on rail P14 |
-| `kiban_usb` | as today | later (stub) | the vendor runs the USB SD reader on the S31's high-speed UTMI port, switched by GPIO36 `[source]`; needs `sdcard.h` first |
+| `kiban_usb` | as today | yes (2026-12-06, §8): high-speed OTG + UTMI PHY, port switched by GPIO36 (`kiban_board_usb_route_otg`) | the vendor runs the USB SD reader on the S31's high-speed UTMI port, switched by GPIO36 `[source]` |
 | front light (new) | — | later | GPIO6 cool, GPIO7 warm, vendor caps duty at 10 % `[source]` |
 | camera, 4G modem | — | not planned | |
 
@@ -237,7 +237,7 @@ bunko on the Plus needs, besides the display (004 §5.3):
 - `bk_ui/battery.c`: `kiban_board_battery_mah()`.
 - Sleep path: power-off once §4.5 passes; until then no sleep on the Plus.
 - `main.c`: the charger message.
-- `kiban_usb`: unchanged calls; on the Plus they return `ESP_ERR_NOT_SUPPORTED` until the SD round.
+- `kiban_usb`: unchanged calls; on the Plus the drive mode runs on the high-speed port (§8).
 
 Keys keep their names: the Plus has the same seven (POWER, top key as AI, VOL+, VOL−, cover LEFT / MIDDLE / RIGHT).
 manabu stays an E-Ink 4 build.
@@ -254,7 +254,7 @@ manabu stays an E-Ink 4 build.
 | B4 | Charging on the Plus | Read-only, enforced in `charger.c` (§4.3) |
 | B5 | Sleep and power-off on the Plus | No deep sleep; power-off verified in the first round (§4.5) |
 | B6 | P05 | Turned on if off, never off (§4.2) |
-| B7 | `kiban_usb` on the Plus | Stub now; the USB SD reader with the SD round |
+| B7 | `kiban_usb` on the Plus | Stub first; the USB SD reader with the SD round (done 2026-12-06, §8) |
 
 ## 7. Open items
 
@@ -340,4 +340,14 @@ manabu stays an E-Ink 4 build.
     CLEAN incl. 4 recoveries, 44 FAST): **0 late slots**, ready max 11.58 ms of the 11.77 ms period, PWR_GOOD check
     max ≈ 0.6 ms (one 1.04 ms), expander 0xf7e0 at every boot, no shadow mismatch, no refused write, no SD error, no
     I2C error, no thermistor failure, no panic, no USB loss.
+- USB drive mode on the Plus (2026-12-06): `kiban_usb` runs TinyUSB mass storage on the S31's high-speed OTG controller
+  with its UTMI PHY (TinyUSB sets it up; esp_tinyusb 2.4.0 supports the S31), full- and high-speed configuration
+  descriptors (MSC endpoints 64 / 512 B); the USB-C port is switched by GPIO36 through `kiban_board_usb_route_otg()`
+  (new board call; `kiban_board_usb_on_esp()` is always true on the Plus). Order and delays follow the vendor firmware
+  `[source]`: install, soft disconnect, 250 ms, GPIO36 low, 100 ms, connect; stop: disconnect, 200 ms drain,
+  uninstall, 150 ms, the card back (raw close, remount), then USB-Serial/JTAG (bus clock on, pad off, GPIO36 high,
+  250 ms, PHY defaults, pad on, 100 ms) on every path. `kiban_sd_raw_open/close` on the Plus use the mount's host
+  configuration (internal bounce buffer). On the device: the Mac saw "E-Ink 4 Plus SD card" at 480 Mb/s about 2 s
+  after the start, the 15.7 GB FAT32 volume mounted; `diskutil eject` ended drive mode and the console came back about
+  2 s later; after a reset the card mounted and listed as before.
 

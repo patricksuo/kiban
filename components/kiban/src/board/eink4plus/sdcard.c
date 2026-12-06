@@ -4,9 +4,10 @@
 // internal pull-ups, no power-enable or card-detect line, no LDO for the IO voltage (IDF: SDMMC IO power is
 // external on the S31), never formatted, and transfers bounced through a 4 KiB buffer in internal RAM (the vendor
 // keeps the SDMMC DMA off PSRAM on the S31). Never formats: a card that does not mount is reported, not repaired.
-// Raw access (USB drive mode) is not on the Plus yet: kiban_sd_raw_open/close return ESP_ERR_NOT_SUPPORTED.
+// Raw access (kiban_sd_raw_open/close, USB drive mode) uses the same host and slot configuration as the mount.
 #include "kiban/sdcard.h"
 
+#include <stdlib.h>
 #include <string.h>
 
 #include "driver/sdmmc_host.h"
@@ -18,8 +19,9 @@
 
 static const char *TAG = "kiban.sd";
 static sdmmc_card_t *s_card;       // FAT mount (owned by the VFS layer)
+static sdmmc_card_t *s_raw;        // raw open (owned here)
 static char s_mount[16];
-static void *s_bounce;             // internal DMA bounce buffer, kept while mounted
+static void *s_bounce;             // internal DMA bounce buffer, allocated once and kept
 
 #define BOUNCE_BYTES 4096
 
@@ -29,23 +31,33 @@ static bool check_buffer(int slot, const void *buf, size_t size)
     return esp_ptr_internal(buf) && sdmmc_host_check_buffer_alignment(slot, buf, size);
 }
 
-esp_err_t kiban_sd_mount(const char *mount_point, int max_freq_khz)
+// Host and slot configuration shared by the FAT mount and the raw open.
+static esp_err_t sd_config(int max_freq_khz, sdmmc_host_t *host, sdmmc_slot_config_t *slot)
 {
-    if (s_card) return ESP_OK;
-    ESP_RETURN_ON_FALSE(mount_point, ESP_ERR_INVALID_ARG, TAG, "mount point");
     if (!s_bounce) {
         // 64 B: at least a cache line on the S31, more than the DMA's 4 B.
         s_bounce = heap_caps_aligned_alloc(64, BOUNCE_BYTES, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
         ESP_RETURN_ON_FALSE(s_bounce, ESP_ERR_NO_MEM, TAG, "bounce buffer");
     }
-    sdmmc_host_t host = SDMMC_HOST_DEFAULT();   // slot 0 on the S31
-    host.max_freq_khz = max_freq_khz > 0 ? max_freq_khz : SDMMC_FREQ_DEFAULT;
-    host.check_buffer_alignment = check_buffer;
-    host.dma_aligned_buffer = s_bounce;
-    host.unaligned_multi_block_rw_max_chunk_size = BOUNCE_BYTES / 512;
-    sdmmc_slot_config_t slot = SDMMC_SLOT_CONFIG_DEFAULT();
-    slot.width = 4;
-    slot.flags |= SDMMC_SLOT_FLAG_INTERNAL_PULLUP;
+    *host = (sdmmc_host_t)SDMMC_HOST_DEFAULT();   // slot 0 on the S31
+    host->max_freq_khz = max_freq_khz > 0 ? max_freq_khz : SDMMC_FREQ_DEFAULT;
+    host->check_buffer_alignment = check_buffer;
+    host->dma_aligned_buffer = s_bounce;
+    host->unaligned_multi_block_rw_max_chunk_size = BOUNCE_BYTES / 512;
+    *slot = (sdmmc_slot_config_t)SDMMC_SLOT_CONFIG_DEFAULT();
+    slot->width = 4;
+    slot->flags |= SDMMC_SLOT_FLAG_INTERNAL_PULLUP;
+    return ESP_OK;
+}
+
+esp_err_t kiban_sd_mount(const char *mount_point, int max_freq_khz)
+{
+    if (s_card) return ESP_OK;
+    if (s_raw) return ESP_ERR_INVALID_STATE;
+    ESP_RETURN_ON_FALSE(mount_point, ESP_ERR_INVALID_ARG, TAG, "mount point");
+    sdmmc_host_t host;
+    sdmmc_slot_config_t slot;
+    ESP_RETURN_ON_ERROR(sd_config(max_freq_khz, &host, &slot), TAG, "config");
     const esp_vfs_fat_sdmmc_mount_config_t mcfg = {
         .format_if_mount_failed = false,   // never format
         .max_files = CONFIG_KIBAN_SD_MAX_FILES,
@@ -77,11 +89,45 @@ const sdmmc_card_t *kiban_sd_card(void) { return s_card; }
 
 const char *kiban_sd_mount_point(void) { return s_card ? s_mount : NULL; }
 
-esp_err_t kiban_sd_raw_open(int max_freq_khz, sdmmc_card_t **card)
+// Same as the FAT VFS layer's host deinit (fatfs/vfs/vfs_fat_sdmmc.c call_host_deinit).
+static esp_err_t host_deinit(const sdmmc_host_t *host)
 {
-    (void)max_freq_khz;
-    if (card) *card = NULL;
-    return ESP_ERR_NOT_SUPPORTED;   // USB drive mode is not on the Plus yet (design/005 §3)
+    return (host->flags & SDMMC_HOST_FLAG_DEINIT_ARG) ? host->deinit_p(host->slot) : host->deinit();
 }
 
-esp_err_t kiban_sd_raw_close(void) { return ESP_ERR_NOT_SUPPORTED; }
+esp_err_t kiban_sd_raw_open(int max_freq_khz, sdmmc_card_t **card)
+{
+    ESP_RETURN_ON_FALSE(card, ESP_ERR_INVALID_ARG, TAG, "card");
+    *card = NULL;
+    ESP_RETURN_ON_FALSE(!s_card && !s_raw, ESP_ERR_INVALID_STATE, TAG, "card in use");
+    sdmmc_host_t host;
+    sdmmc_slot_config_t slot;
+    ESP_RETURN_ON_ERROR(sd_config(max_freq_khz, &host, &slot), TAG, "config");
+    sdmmc_card_t *c = calloc(1, sizeof *c);
+    ESP_RETURN_ON_FALSE(c, ESP_ERR_NO_MEM, TAG, "no memory");
+    esp_err_t err = host.init();
+    if (err != ESP_OK) goto fail_free;
+    err = sdmmc_host_init_slot(host.slot, &slot);
+    if (err != ESP_OK) goto fail_host;
+    err = sdmmc_card_init(&host, c);
+    if (err != ESP_OK) goto fail_host;
+    s_raw = c;
+    *card = c;
+    ESP_LOGI(TAG, "raw open: %s, %d-bit, %d kHz", c->cid.name, 1 << c->log_bus_width, c->real_freq_khz);
+    return ESP_OK;
+fail_host:
+    host_deinit(&host);
+fail_free:
+    free(c);
+    ESP_LOGE(TAG, "raw open failed: %s", esp_err_to_name(err));
+    return err;
+}
+
+esp_err_t kiban_sd_raw_close(void)
+{
+    if (!s_raw) return ESP_OK;
+    esp_err_t err = host_deinit(&s_raw->host);
+    free(s_raw);
+    s_raw = NULL;
+    return err;
+}

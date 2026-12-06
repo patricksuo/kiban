@@ -39,6 +39,14 @@ esp_err_t kiban_board_usb_on_esp(bool *on_esp)
     return kiban_ioexp_get_input(KIBAN_IOEXP_USB_MUX_SEL, on_esp);
 }
 
+esp_err_t kiban_board_usb_route_otg(bool otg)
+{
+    (void)otg;
+    return ESP_ERR_NOT_SUPPORTED;   // one PHY, switched inside the chip (kiban_usb)
+}
+
+bool kiban_board_usb_routed_otg(void) { return false; }
+
 esp_err_t kiban_board_rail_set(kiban_rail_t rail, bool on)
 {
     switch (rail) {

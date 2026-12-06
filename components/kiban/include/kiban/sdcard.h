@@ -1,6 +1,5 @@
 // SD card and FAT VFS. E-Ink 4: SDMMC 1-bit, DAT3 held high. E-Ink 4 Plus: SDMMC slot 0, 4-bit (design/005 §3).
 // Never formats: a card that does not mount is reported, not repaired.
-// E-Ink 4 Plus: raw access (kiban_sd_raw_open/close, for USB drive mode) returns ESP_ERR_NOT_SUPPORTED for now.
 #pragma once
 
 #include "esp_err.h"

@@ -4,6 +4,9 @@
 // USB-OTG (TinyUSB). While the drive is active the PHY belongs to OTG: the USB-Serial/JTAG console and
 // esptool auto-reset are gone until kiban_usb_drive_stop() routes the PHY back. Product firmware must give
 // the user a way to stop that does not need the console (a key, a timeout).
+// The E-Ink 4 Plus (ESP32-S31) uses its high-speed OTG controller and UTMI PHY instead; the USB-C port is switched
+// between that PHY and USB-Serial/JTAG by GPIO36 (kiban_board_usb_route_otg). The same rule holds: no console
+// while active. A whole-chip reset brings the console back (board init routes GPIO36 to USB-Serial/JTAG).
 //
 // While active, the card is exported as raw blocks and the device must not touch it: kiban_usb_drive_start()
 // unmounts the FAT volume (callers close their files first) and kiban_usb_drive_stop() remounts it at the
@@ -20,7 +23,7 @@
 extern "C" {
 #endif
 
-// Requires kiban_board_init() (USB mux TCA9555 P0.0 high = ESP; checked, never written here) and
+// Requires kiban_board_init() (E-Ink 4: USB mux TCA9555 P0.0 high = ESP; checked, never written here) and
 // CONFIG_TINYUSB_MSC_ENABLED=y. The SD card may be mounted (it is remounted on stop) or not (it is opened
 // raw and stays unmounted after stop). ESP_OK if already active. On failure everything is rolled back:
 // PHY on USB-Serial/JTAG, SD mounted as before.

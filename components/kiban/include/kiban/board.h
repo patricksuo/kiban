@@ -58,8 +58,17 @@ const char *kiban_board_name(void);
 // Battery capacity used for the state-of-charge estimate (battery_soc.h).
 float kiban_board_battery_mah(void);
 // Whether the USB-C port is routed to the ESP (USB-Serial/JTAG / OTG PHY). E-Ink 4: TCA9555 P0.0 high.
+// E-Ink 4 Plus: always true (its analog switch on GPIO36 only chooses between the ESP's two USB PHYs).
 // Read only; never changes the routing.
 esp_err_t kiban_board_usb_on_esp(bool *on_esp);
+
+// E-Ink 4 Plus: route the USB-C port to the high-speed OTG PHY (otg = true, USB drive mode) or back to
+// USB-Serial/JTAG (otg = false: console, esptool): GPIO36 low / high (research/005). For kiban_usb; products do
+// not call it. Board init routes to USB-Serial/JTAG. E-Ink 4: ESP_ERR_NOT_SUPPORTED (its OTG and USB-Serial/JTAG
+// share one PHY, switched inside the chip).
+esp_err_t kiban_board_usb_route_otg(bool otg);
+// E-Ink 4 Plus: true while GPIO36 routes the port to the OTG PHY. E-Ink 4: false.
+bool kiban_board_usb_routed_otg(void);
 
 // Captured by kiban_board_init() before it touches the expander: shows whether the TCA9555 kept its state
 // (output/config differ from the power-on default 0xffff) across the last power-off (open item B1).
