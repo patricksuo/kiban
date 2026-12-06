@@ -455,6 +455,30 @@ split (29,188 + 7,004 + 2.6 KB holes) by small blocks Wi-Fi leaves behind: `esp_
 | Wi-Fi leftovers: create the Wi-Fi timers and locks once at boot (the prelude) instead of per join, or join before the reader allocates | main's hole stays whole after Wi-Fi |
 | Find the core-0 I-miss hotspots by sampling (a PC sampler on the tick, mapped with `addr2line`) before moving code to IRAM | targets the 2 % I-stall while reading and the Wi-Fi path |
 
+### 8.5 The recommendations tried [measured, 2026-12-06]
+
+Each one alone in bunko on the Plus, the same scenarios before and after; the table with all numbers is bunko
+design/021 §17.7.
+
+- **Reserve pool 32 → 8 KB** (bunko sdkconfig): unused in every scenario; main's largest hole +24.5 KB. Kept.
+- **RTC RAM**: already the heap's internal fallback (caps priority 1 = DEFAULT | INTERNAL); nothing to gain.
+- **The reader's 40 KB stack in PSRAM** (it is the render task's, not the build task's as §8.3 had it): hole with a
+  book open 63 → 104 KB, page preparation unchanged within noise. Kept (bunko).
+- **Packed transitions in the panel engine** (one 4 bpp plane of (from, to) indices when a region holds ≤ 16 pairs,
+  a 256-entry LUT per phase; byte-identical to `phase_line` over every waveform and phase in a host test): slot-ready
+  max 10.96 → 7.0 ms and PSRAM line fills per CLEAN 844 k → 553 k, but packing a page costs 30–37 ms on one core
+  (14 ms for a blank screen) and did not overlap the power-up even on the coordinator task (the I2C power-up waited
+  for it): FAST total median 648 → 682 ms, CLEAN 974 → 1002 ms. The scan length is set by the waveform period and
+  late slots were already 0, so the saving only buys headroom. **Not kept**; worth revisiting only if late slots
+  return (e.g. a shorter period) or if the pack can be fused into the target fill.
+- **Wi-Fi objects at boot**: `esp_wifi_start` + `stop` in the prelude does not create the 32 B timer and 84 B lock
+  (they come with the first association), +97 ms boot. Not kept.
+- **PC sampler** (bunko `psamp`: a general-purpose timer per core records `mepc`; host symbolisation with the ELF):
+  `phase_line` is 47 % (core 0) / 86 % (core 1) of busy samples while reading and 78 / 99 % in a CLEAN; it fetches
+  almost nothing from flash, so no IRAM move. `kiban_panel_submit` itself is 13–18 % of core 0's busy samples,
+  ≈ 80–105 ms per refresh outside the scan (the per-pixel target fill and the 416 KB glass copy): the next target,
+  as code, not placement.
+
 ## 9. Open items
 
 - The `dma` suite and `hog=` exist in the E-Ink 4 build but were never run there (whether the S3's heap gives
