@@ -50,6 +50,23 @@ esp_err_t kiban_board_init(const kiban_board_cfg_t *cfg);
 
 i2c_master_bus_handle_t kiban_board_i2c(void);
 uint32_t kiban_board_i2c_hz(void);
+
+// Failed transfers on kiban's locked I2C path (every kiban I2C access except the E-Ink 4's touch reads, which NACK
+// while the controller idles). A failure is also logged with its error, at the start of a run of failures and at
+// most once a second during it. For a debug console; a snapshot, not synchronised.
+typedef struct {
+    uint32_t failures;         // failed transfers since boot
+    uint32_t timeouts;         // of them ESP_ERR_TIMEOUT
+    uint32_t cleansed;         // Plus: recovery reads that succeeded (design/005 §8)
+    uint32_t run;              // consecutive failures right now (0: the last transfer succeeded)
+    uint32_t run_ms;           // how long the current run has lasted
+    uint32_t longest_run;      // the longest finished run, and its duration
+    uint32_t longest_run_ms;
+    esp_err_t last_err;        // the last failure: its error, the device (0xFF: a handle kiban_i2c does not know)
+    uint8_t last_addr;
+    uint8_t last_sda, last_scl; // the bus lines' levels read right after it (1 = idle high)
+} kiban_i2c_stats_t;
+void kiban_board_i2c_stats(kiban_i2c_stats_t *out);
 // True when kiban's charge policy is in force. Always false on the Plus (charger read-only, design/005 §4.3).
 bool kiban_board_charger_ok(void);
 

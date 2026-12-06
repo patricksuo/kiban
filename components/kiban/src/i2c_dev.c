@@ -2,9 +2,12 @@
 
 #include <string.h>
 
+#include "driver/gpio.h"
 #include "driver/i2c_master.h"
 #include "esp_check.h"
 #include "esp_log.h"
+#include "esp_timer.h"
+#include "pins.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
@@ -22,6 +25,58 @@ static SemaphoreHandle_t s_bus_lock;   // one transfer at a time on the whole bu
 static portMUX_TYPE s_init_mux = portMUX_INITIALIZER_UNLOCKED;
 static uint8_t s_rx[KIBAN_I2C_RX_MAX]; // bounce buffer, internal RAM, used under s_bus_lock
 static uint32_t s_failures, s_cleansed;
+static kiban_i2c_stats_t s_st;         // written under s_bus_lock
+static int64_t s_run_t0, s_run_log;    // the current failure run's start and its last log line (us)
+
+static struct { uint8_t addr; i2c_master_dev_handle_t h; } s_known[4];   // handles made elsewhere, for the log
+
+void kiban_i2c_know(i2c_master_dev_handle_t h, uint8_t addr)
+{
+    for (int i = 0; i < 4; i++)
+        if (!s_known[i].h || s_known[i].h == h) { s_known[i].h = h; s_known[i].addr = addr; return; }
+}
+
+static uint8_t addr_of(i2c_master_dev_handle_t h)
+{
+    for (int i = 0; i < MAX_DEVS; i++)
+        if (s_devs[i].h == h) return s_devs[i].addr;
+    for (int i = 0; i < 4; i++)
+        if (s_known[i].h == h) return s_known[i].addr;
+    return 0xFF;   // a handle neither made by dev_for nor told with kiban_i2c_know
+}
+
+// One failed transfer (under s_bus_lock): counted, and logged with its error at the start of a run of failures and
+// at most once a second while the run lasts (a key poll fails every 80 ms while the bus is down).
+static void note_failure(i2c_master_dev_handle_t h, esp_err_t err, size_t wn, size_t rn)
+{
+    const int64_t now = esp_timer_get_time();
+    const int sda = gpio_get_level(KIBAN_PIN_I2C_SDA), scl = gpio_get_level(KIBAN_PIN_I2C_SCL);
+    s_st.failures++;
+    if (err == ESP_ERR_TIMEOUT) s_st.timeouts++;
+    s_st.last_err = err;
+    s_st.last_addr = addr_of(h);
+    s_st.last_sda = (uint8_t)sda;
+    s_st.last_scl = (uint8_t)scl;
+    if (s_st.run == 0) s_run_t0 = now;
+    s_st.run++;
+    s_st.run_ms = (uint32_t)((now - s_run_t0) / 1000);
+    if (s_st.run == 1 || now - s_run_log >= 1000000) {
+        s_run_log = now;
+        ESP_LOGW(TAG, "xfer failed: %s (0x%x) addr 0x%02x w %u r %u, SDA %d SCL %d, run %u over %u ms, total %u",
+                 esp_err_to_name(err), (unsigned)err, s_st.last_addr, (unsigned)wn, (unsigned)rn, sda, scl,
+                 (unsigned)s_st.run, (unsigned)s_st.run_ms, (unsigned)s_st.failures);
+    }
+}
+
+static void note_success(void)
+{
+    if (s_st.run == 0) return;
+    const uint32_t ms = (uint32_t)((esp_timer_get_time() - s_run_t0) / 1000);
+    if (s_st.run > s_st.longest_run) { s_st.longest_run = s_st.run; s_st.longest_run_ms = ms; }
+    if (s_st.run > 1) ESP_LOGW(TAG, "xfer ok again after %u failures over %u ms", (unsigned)s_st.run, (unsigned)ms);
+    s_st.run = 0;
+    s_st.run_ms = 0;
+}
 
 static void lazy_mutex(SemaphoreHandle_t *p)
 {
@@ -47,8 +102,10 @@ esp_err_t kiban_i2c_xfer(i2c_master_dev_handle_t h, const uint8_t *w, size_t wn,
                        : i2c_master_transmit(h, w, wn, timeout_ms);
     if (err == ESP_OK) {
         if (rn) memcpy(r, s_rx, rn);
+        note_success();
     } else {
         s_failures++;
+        note_failure(h, err, wn, rn);
 #if CONFIG_KIBAN_BOARD_EINK4PLUS
         // Let a late completion interrupt land (in s_rx, not in a caller's stack), then clear the driver's stale
         // read state with one successful read.
@@ -88,6 +145,13 @@ static i2c_master_dev_handle_t dev_for(uint8_t addr)
     }
     xSemaphoreGive(s_lock);
     return found;
+}
+
+void kiban_board_i2c_stats(kiban_i2c_stats_t *out)
+{
+    if (!out) return;
+    *out = s_st;   // a snapshot without the bus lock: counters for a console, not for decisions
+    out->cleansed = s_cleansed;
 }
 
 void kiban_i2c_counts(uint32_t *failures, uint32_t *cleansed)

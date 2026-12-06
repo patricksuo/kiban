@@ -246,6 +246,7 @@ esp_err_t kiban_ioexp_init(i2c_master_bus_handle_t bus, uint32_t wait_ms)
             .scl_speed_hz = kiban_board_i2c_hz(),
         };
         ESP_RETURN_ON_ERROR(i2c_master_bus_add_device(s_bus, &dev_cfg, &s_dev), TAG, "add device");
+        kiban_i2c_know(s_dev, KIBAN_IOEXP_ADDR);
     }
     const int64_t deadline = esp_timer_get_time() + (int64_t)wait_ms * 1000;
     int attempt = 0;

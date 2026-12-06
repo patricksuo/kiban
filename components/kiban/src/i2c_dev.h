@@ -22,6 +22,8 @@
 // w/wn: bytes to write (wn > 0); r/rn: bytes to read after a repeated start (rn = 0: write only, rn <= KIBAN_I2C_RX_MAX).
 esp_err_t kiban_i2c_xfer(i2c_master_dev_handle_t h, const uint8_t *w, size_t wn, uint8_t *r, size_t rn, int timeout_ms);
 void kiban_i2c_counts(uint32_t *failures, uint32_t *cleansed);   // failed transfers / cleansers that succeeded
+// A handle made outside dev_for (the expander's), so a failure's log line and kiban_board_i2c_stats name its address.
+void kiban_i2c_know(i2c_master_dev_handle_t h, uint8_t addr);
 
 esp_err_t kiban_i2c_rd(uint8_t addr, uint8_t reg, uint8_t *buf, size_t n);
 esp_err_t kiban_i2c_wr(uint8_t addr, uint8_t reg, uint8_t val);

@@ -340,6 +340,23 @@ manabu stays an E-Ink 4 build.
     CLEAN incl. 4 recoveries, 44 FAST): **0 late slots**, ready max 11.58 ms of the 11.77 ms period, PWR_GOOD check
     max ≈ 0.6 ms (one 1.04 ms), expander 0xf7e0 at every boot, no shadow mismatch, no refused write, no SD error, no
     I2C error, no thermistor failure, no panic, no USB loss.
+- I2C failures are logged and counted (2026-12-07, both boards): `kiban_i2c_xfer` logs a failed transfer with its
+  `esp_err`, the device address, the lengths and the SDA / SCL levels read right after it, at the start of a run of
+  failures and at most once a second during it, and logs the end of a run of two or more;
+  `kiban_board_i2c_stats()` returns the counters (failures, timeouts, the current and the longest run with their
+  durations, the last error). The E-Ink 4's touch reads stay outside this path (they NACK while the controller
+  idles, and use `i2c_master_transmit_receive` directly with a stack buffer).
+  - Why: on the E-Ink 4 (ESP-IDF 6.0.3, bunko's heap-tracing build, Wi-Fi joined, a book open, 2026-12-06) one
+    expander read ended with `I2C transaction timeout detected` (the hardware time-out event, not the 50 ms software
+    one), then every transfer on the bus (the expander and the charger) failed at once for 2.0 s (26 key polls at
+    80 ms) with nothing logged by `i2c_master` (a NACK is logged at debug level only), and then all worked again
+    with nothing done. The error codes were not logged then.
+  - Reproduction tried on the same build with the logging in (2026-12-07): 10 HTTPS downloads of 6 MB with page
+    turns (24 s to 274 s each), 9 Wi-Fi join / leave rounds, traced heap dumps after the downloads, audio open /
+    close: **0 failed transfers**. Cause not found; nothing changed in the transfer path. No recovery step is added
+    on the E-Ink 4 (the Plus's cleanser read answers ESP-IDF 6.1.1's stale read state, which is not shown here; in
+    6.0.3 a timed-out bus is reset and cleared by the next transaction, `i2c_master.c`, `s_i2c_transaction_start`).
+    If it happens again the log line says which of NACK / time-out / stuck line it is.
 - USB drive mode on the Plus (2026-12-06): `kiban_usb` runs TinyUSB mass storage on the S31's high-speed OTG controller
   with its UTMI PHY (TinyUSB sets it up; esp_tinyusb 2.4.0 supports the S31), full- and high-speed configuration
   descriptors (MSC endpoints 64 / 512 B); the USB-C port is switched by GPIO36 through `kiban_board_usb_route_otg()`
