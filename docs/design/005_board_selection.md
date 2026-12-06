@@ -198,9 +198,9 @@ cacheable execution over flash. Our bootloader is a prerequisite of a Plus build
 
 ### 4.5 Sleep and power-off (B5)
 
-bunko's sleep path today calls `kiban_power_deep_sleep()` with the power key as the only wake source. On the Plus
-the power key is TCA P17, not a wake-capable GPIO, and the top key GPIO61 is not an RTC GPIO, so the board might
-never wake. **No deep sleep on the Plus in the first round** (§3).
+On the Plus the power key is TCA P17, not a wake-capable GPIO, and the top key GPIO61 is not an RTC GPIO, so a
+deep sleep with the power key as its wake (`kiban_power_deep_sleep()`, the E-Ink 4's) might never end. **No deep
+sleep on the Plus in the first round** (§3).
 
 Power-off instead, verified in the first round with the user present, on battery:
 
@@ -211,8 +211,9 @@ Power-off instead, verified in the first round with the user present, on battery
    the stock firmware sets them.
 
 **Passed 2026-12-05** (`examples/probe_s31`, details §8). `kiban_power_off()` exists on the Plus; P13 is written only
-low at boot and by it. `kiban_power_off_for()` waits for the RTC wake to be checked on the Plus. bunko's sleep on
-the Plus becomes power-off.
+low at boot and by it. `kiban_power_off_for()` waits for the RTC wake to be checked on the Plus. bunko's sleep is a
+power-off on both boards (bunko design/022): `kiban_power_off()` on the Plus, `kiban_power_off_for(0)` on the
+E-Ink 4.
 
 What a power-off test needs on this board (learned the hard way the same day, when the board was left unreachable
 once and the stock app came up garbled once):
