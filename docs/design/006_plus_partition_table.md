@@ -311,3 +311,13 @@ released (a reset while it is held enters download mode again).
    back to the first slot; select it again and let it confirm → VALID.
 3. The stock-app rollback (§6.4) under this bootloader: not tested (it would erase bunko); argued from
    `REGION_PROTECTION=n` being unchanged.
+
+### 9.6 Written on our unit (2026-12-06)
+
+- §9.3 as listed: 0x2000 read back equal to `ourbl_qio_0x2000.bin` + 0xFF; the rollback build
+  (`ourbl_qio_rollback_0x2000.bin`, 21,632 B, SHA-256 `da538201…1385`, in the backup's `SHA256SUMS`; equal to the
+  recipe's no-rollback build under the mask apart from the rollback code) written and verified in the stub, then a
+  watchdog reset. Boot banner `ESP-IDF v6.1.1 2nd stage bootloader`, `compile time Dec  6 2026 12:30:41`; bunko loaded
+  from `ota_1` and drew Home (recovery + CLEAN, 0 late). Key ROM download was not needed.
+- Next: bunko with `CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y` and the design/003 §5 Q1 rollback test.
+
