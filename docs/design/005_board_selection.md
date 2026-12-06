@@ -308,4 +308,36 @@ manabu stays an E-Ink 4 build.
   S31) — facts from the vendor's `SdCardManager.cc` and IDF's S31 slot table. No rail is switched: the card needs none
   beyond what board init leaves on. `kiban_power_prepare()` unmounts it before a power-off. Raw access for USB drive
   mode returns `ESP_ERR_NOT_SUPPORTED` until that round.
+- I2C corruption on the Plus, found and fixed 2026-12-05:
+  - Symptoms (bunko reading a book from SD while refreshing): the expander's P05 (camera / screen rail) found **low**
+    at boot (output read 0xf700 / 0xf707 before init) though no code clears it; SD reads failing (`0x107` / `0x108`)
+    from the first refresh on and never recovering; "thermistor not read"; two panics (a store to address 0 inside
+    the IDF I2C ISR; a corrupted return address in bunko's input task); once the board vanished from USB until a
+    forced power cut. Reproduced on the earlier known-good build (A0: 4 boots, 21 refreshes: P05 low at boots 3 and
+    4, 368 SD errors, 3 thermistor failures, 65 late slots).
+  - Cause: ESP-IDF 6.1.1's `i2c_master` sets `contains_read` for a read and clears it only in the receive ISR
+    (`i2c_master.c:292`, `:777`); a read that NACKs or times out leaves it set (the next transaction start and
+    `i2c_master_probe` do not reset it), so a later transaction's ISR copies RX bytes through stale read state
+    into whatever its operation list points at. With several tasks on the bus (input every 15 ms incl. a duplicate
+    touch read, the guard every 50 ms, the panel's PWR_GOOD check every 11.8 ms phase, `i2c_master_probe` of the
+    TPS per refresh) this corrupted TCA9555 read-modify-writes (P05 written low) and stacks.
+  - Rules now in place:
+    - every kiban I2C transfer goes through `kiban_i2c_xfer` (`src/i2c_dev.h`): one bus-wide lock; reads through a
+      static bounce buffer copied out only on success; on the Plus, after any failed transfer, a 2 ms pause and a
+      one-byte read of the TCA9555 that clears the stale state;
+    - TCA9555 writes come from a shadow loaded once at boot by two pairs of reads that agree, never from a
+      read-back; Plus guards: P05 / P12 / P14 never go from high to low, P13 goes high only from
+      `kiban_power_off`, P00..P02 change only from the panel power, none of P00..P05 / P12..P14 is turned into an
+      input (a refused write logs an error and writes nothing);
+    - no `i2c_master_probe` in kiban's components: "TPS asleep" = WAKEUP low on the latch and P07 high (TCA reads
+      only);
+    - `kiban_panel_busy()`: products keep other I2C off the bus while a submit runs (bunko's input and guard do);
+      `kiban_keys_last_touch()` hands the touch report the key poll read to the product (one touch read per poll);
+    - bunko's Plus build sets `CONFIG_I2C_ISR_IRAM_SAFE` (static internal RAM +2.8 KB with the other changes).
+    - Diagnostics kept: the expander's real outputs against the shadow once per submit; run markers in `panel.c`;
+      bunko logs the expander outputs at the first SD error.
+  - A2 on the device (same workload as A0, 4 boots incl. 3 restarts with the reader reopening, 52 refreshes: 8
+    CLEAN incl. 4 recoveries, 44 FAST): **0 late slots**, ready max 11.58 ms of the 11.77 ms period, PWR_GOOD check
+    max ≈ 0.6 ms (one 1.04 ms), expander 0xf7e0 at every boot, no shadow mismatch, no refused write, no SD error, no
+    I2C error, no thermistor failure, no panic, no USB loss.
 
