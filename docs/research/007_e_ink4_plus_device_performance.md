@@ -369,7 +369,93 @@ How it was settled:
 - Others: the stock bootloader and app headers and the vendor's open-source Plus config say DIO; CrossMux's Plus
   target sets `flash_mode = qio` (`memory_type = qio_opi`) `[community]`.
 
-## 8. Open items
+## 8. Cache counters and heap map in bunko on the Plus [measured, 2026-12-06]
+
+Tools: bunko's debug console (bunko `firmware/components/bk_ui/dbg_perf.c`, design/021 §17.6): `cstat start|stop`
+(the L1 access counters and each core's `mcycle` / `minstret`, accumulated in 64 bits by a sampler task per core
+every 200 ms: a busy core wraps a 32-bit counter in seconds), `cstat spin CORE MS` (a pinned PSRAM stream through a
+flash loop), `heapmap [int|dma] [N]` (a `heap_caps_walk` of the heaps: per region, the N largest holes with their
+neighbours, and every used block of 2 KB or more). The callers of the long-lived blocks came from a debug build with
+heap tracing (`sdkconfig.defaults.plus.trace`: `HEAP_TRACING_STANDALONE`, depth 4, which on RISC-V needs
+`ESP_SYSTEM_USE_FRAME_POINTER`; app only, its bootloader would exceed 0x6000), symbolised with `addr2line`.
+
+### 8.1 What the counters count
+
+- Registers `[source]` `soc/esp32s31/register/soc/cache_reg.h:3210-3770`: `CACHE_L1_CACHE_ACS_CNT_CTRL_REG` (+0x180)
+  enables (bits 0–7) and clears (bits 16–23) per bus; IBUS0/1 and DBUS0/1 each have HIT, MISS, CONFLICT and
+  NXTLVL_RD counters, the DBUSes also NXTLVL_WR (write-backs); IBUS2/3 and DBUS2/3 are reserved.
+- **Bus = core** `[measured]`: `cstat spin 0` moved DBUS0 only (DBUS1 stayed at 0), `cstat spin 1` moved DBUS1; the
+  pinned loop's fetches showed on IBUS0 / IBUS1 the same way.
+- **NXTLVL_RD = lines fetched from flash or PSRAM; MISS is not an event count** `[measured]`: in the spin (one byte
+  load per 64 B line of a 256 KB PSRAM buffer, so every load misses) NXTLVL_RD was 3.85 M lines in 2 s (246 MB, the
+  §4.2 PSRAM read rate) while MISS read 609 M, about 45 % of the core's cycles: MISS counts retries while a miss is
+  outstanding, i.e. it measures stall, not misses. HIT ≈ completed accesses. Below, the miss figure that matters is
+  NXTLVL_RD; MISS / cycles is the stall share.
+- **`mcycle` keeps counting in idle** (`wfi`): cycles were 99.4–100 % of wall time even with an idle core, so CPI over
+  a window mixes idle; instructions per second (`minstret`) is the work measure. `minstret` exists on the S31
+  (`cstat probe`: 501,546 instructions for a 100,000-step loop, 604,087 cycles).
+
+### 8.2 Scenarios (bunko 0.1.4 + the tools, both slots the same build)
+
+| Scenario (window) | Core 0 MIPS / core 1 MIPS | I-lines fetched core 0 / 1 | D-lines read core 0 / 1 (write-backs) | D conflicts each bus |
+|---|---|---|---|---|
+| Home, idle (6.4 s) | 3.7 / 1.2 | 16,329 / 91 | 4 / 0 | 0 |
+| Open 连城诀 + 10 FAST turns (33.3 s) | 41.2 / 19.9 | 365,578 / 3,806 | 3.61 M (1.37 M) / 2.39 M (0.36 M) | 23.4 M / 23.3 M |
+| One CLEAN refresh (5.2 s) | 28.8 / 20.5 | 15,011 / 93 | 456 k (127 k) / 388 k (57 k) | 3.8 M / 3.8 M |
+| Open the English novel + 5 turns (22.2 s) | 33.6 / 17.1 | 151,060 / 1,518 | 2.01 M (0.75 M) / 1.36 M (0.20 M) | 13.3 M / 13.2 M |
+| Wi-Fi join + HTTPS catalog, book open (31.4 s) | 6.5 / 3.9 | 151,865 / 1,764 | 823 / 16 | 5.6 k / 5.4 k |
+
+`[inference]` from these and §7 (QIO line miss 2.0 µs, PSRAM line ≈ 0.55 µs):
+- Instruction misses are a core-0 matter: about 11,000 lines/s while reading CJK ≈ 22 ms of core-0 stall per second
+  (2 %); core 1 (the panel worker, the reader's second task) runs from cache (3,806 lines in 33 s).
+- PSRAM data traffic is the larger cost: reading CJK, core 0 fetched 3.61 M lines (231 MB, ≈ 2 s of 33 s) and core 1
+  2.39 M; a CLEAN refresh alone moves ≈ 54 MB (48 phases × reading `glass` + `target`, 2 × 416 KB, and writing a
+  208 KB phase), i.e. the panel's PSRAM traffic, not code, dominates a refresh.
+- CONFLICT is equal on both buses and grows with two busy cores: the two cores contend for the shared L1 D-cache.
+- Wi-Fi + TLS works mostly from code on core 0 (151,865 instruction lines in 31 s, as many as the English book's
+  open and turns) with almost no PSRAM data.
+
+### 8.3 Heap map (internal)
+
+The internal heap is four regions, not one:
+
+| Region | Range | Size | Content |
+|---|---|---|---|
+| main | 0x2f035e70–0x2f07afb0 | 283 KB | everything below |
+| reserve pool | 0x2f03bb4c, 32 KB | 32,767 B | `esp_psram_extram_reserve_dma_pool` (`CONFIG_SPIRAM_MALLOC_RESERVE_INTERNAL`), carved out of main at boot; **free (32,020 B) in every scenario** |
+| RTC RAM | 0x2e0010b4, 28 KB | 28,468 B | **free (27,724 B) in every scenario** |
+| startup stack | 0x2f07afb0, 16 KB | 16,832 B | reclaimed ROM-boot stack; full (idle tasks, small blocks) |
+
+So "105 KB free, largest 40–45 KB" is mostly two never-used regions (60 KB) plus one hole in main; main itself holds
+230–235 KB of long-lived blocks:
+
+| Block | Size | Allocated by (traced) |
+|---|---|---|
+| panel pair LUT | 65,536 | `plus_engine_init` < `kiban_panel_init` |
+| reader build task stack | 40,960 | `xTaskCreatePinnedToCore` < `bk_reader_start` |
+| reader render task stack | 20,480 | `bk_reader_start` |
+| UI task stack | 8,192 | `bk_ui_start` |
+| Wi-Fi `pp` task stack (while joined) | 6,656 | `pp_create_task` |
+| panel coordinator stack | 6,144 | `kiban_panel_init` |
+| panel worker stack, panel DMA zero block, timer task, console, input, NVS page, SD bounce, FreeType raster pool | 4,096 each | `plus_engine_init`, `dma_setup`, `init_timer_task`, `esp_console_new_repl_stdio`, `ui_input_start`, NVS, `sd_config`, `bk_raster_open` |
+| lwIP thread, event loop, watchdog, guard, reader queue | 2.6–3.6 KB | `sys_thread_new`, `esp_event_loop_create`, `bk_wd_start`, `ui_guard_start`, `bk_reader_start` |
+
+Fragmentation proper: main's one hole (45,104 B at boot) is split by the FreeType pool (4 KB, `bk_raster_open`) when
+a book opens (→ 38,440), shrinks to 7,004 B while Wi-Fi is joined (min-ever 24,104 B), and after `net off` stays
+split (29,188 + 7,004 + 2.6 KB holes) by small blocks Wi-Fi leaves behind: `esp_timer_create` < `ets_timer_setfn`
+(32 B each) and `lock_init_generic` queues (84 B) between the holes.
+
+### 8.4 Recommendations (not done)
+
+| Change | Expected gain |
+|---|---|
+| Use the two idle regions: lower `CONFIG_SPIRAM_MALLOC_RESERVE_INTERNAL` (check which DMA users need it: SDMMC bounce, panel DMA are already allocated elsewhere) and give RTC RAM a user (e.g. a task stack or static buffers via `MALLOC_CAP_RTCRAM`/placement) | up to 60 KB internal back, 32 KB of it contiguous |
+| Reader build task stack (40 KB) in PSRAM if it never runs with the cache disabled (check its flash/NVS writes) | 40 KB contiguous in main |
+| Panel: one pass over `glass`/`target` per phase is ≈ 0.8 MB of PSRAM reads; a per-refresh transition buffer (from/to packed once) would halve it | ≈ −25 MB PSRAM traffic per CLEAN; less two-core contention |
+| Wi-Fi leftovers: create the Wi-Fi timers and locks once at boot (the prelude) instead of per join, or join before the reader allocates | main's hole stays whole after Wi-Fi |
+| Find the core-0 I-miss hotspots by sampling (a PC sampler on the tick, mapped with `addr2line`) before moving code to IRAM | targets the 2 % I-stall while reading and the Wi-Fi path |
+
+## 9. Open items
 
 - The `dma` suite and `hog=` exist in the E-Ink 4 build but were never run there (whether the S3's heap gives
   `MALLOC_CAP_SPIRAM | MALLOC_CAP_DMA` blocks is untested); on the S3 both cores share one I-cache, so `hog=code`
