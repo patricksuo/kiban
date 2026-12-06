@@ -129,9 +129,14 @@ Details and sequences in design/004 §1.3, §3.3, §4. Datasheet: TI TPS65185 SL
   - After a power cut the ROM in download mode enumerates on USB-Serial/JTAG (303A:1001), not on the OTG port.
   - An RTS hard reset (`esptool --after hard-reset`) keeps the chip in download mode (`waiting for download`);
     `--after watchdog-reset` leaves it and boots the app.
-  - By keys, from a powered-off device: the one success was a long press on a volume key, then the top key held
-    while pressing power 2–3 s, the top key held 2–3 s longer. Before that, ~16 minutes of attempts showed no USB
-    device at all, most likely because the device did not power on. Not yet repeatable.
+  - **By keys, from a powered-off device: repeatable, 3 of 3 on 2026-12-06** (USB attached; board on kiban table
+    v2 with bunko): (1) power off (bunko's sleep = `kiban_power_off()`, a real cut); (2) hold the top key (GPIO61,
+    the BOOT strap); (3) still holding it, press POWER ~3 s and release POWER; (4) keep the top key 2 s more, release.
+    No boot buzz, the screen keeps the sleep image; USB enumerates as 303A:1001 and
+    `esptool --no-stub --before no-reset --after no-reset chip-id` answers from the ROM without any reset — the proof
+    that the ROM is in download mode. Leaving it: `--before no-reset --after watchdog-reset`, **only after the top
+    key is released** (a reset while it is held re-enters download mode). Earlier (stock firmware, its "off" not a
+    real cut) ~16 minutes of attempts had failed.
   - While USB is attached and the chip sits in ROM, a 3 s power-key press does nothing.
 - USB on the console:
   - The single USB-C port is switched by GPIO36 (ANA_SW): high = USB-Serial/JTAG, low = the OTG/HS PHY (vendor
