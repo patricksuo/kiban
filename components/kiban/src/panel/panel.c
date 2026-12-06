@@ -295,7 +295,11 @@ esp_err_t kiban_panel_init(const kiban_panel_config_t *cfg)
     if (err != ESP_OK) goto fail;
     err = plus_engine_init(s.worker_core, c.worker_prio);   // LUT + worker now, not at the first refresh
     if (err != ESP_OK) goto fail;
-    if (xTaskCreatePinnedToCore(coord_task, "plus_coord", 6144, NULL, configMAX_PRIORITIES - 3, &s.coord,
+    // The coordinator sits above every application and system task on its core (configMAX_PRIORITIES - 1, as the
+    // IPC task): on the S31 the Wi-Fi task runs on core 0 at configMAX_PRIORITIES - 2 and, below it, made 26 of 30
+    // refreshes late during a download (bunko 021 §17.3). It sleeps between slots (~0.8 ms free per 11.8 ms slot
+    // during a refresh, all the time otherwise).
+    if (xTaskCreatePinnedToCore(coord_task, "plus_coord", 6144, NULL, configMAX_PRIORITIES - 1, &s.coord,
                                 1 - s.worker_core) != pdPASS) {
         err = ESP_ERR_NO_MEM;
         goto fail;

@@ -52,7 +52,7 @@ typedef struct {
     uint32_t period_us;         // phase period; default and minimum 11765 (85 Hz): only slower is allowed
     bool worker_on_core0;       // the phase worker on core 0 instead of core 1 (default); a second kiban task
                                 // (the refresh coordinator) runs on the other core
-    uint8_t worker_prio;        // default configMAX_PRIORITIES - 2 (the coordinator runs one below)
+    uint8_t worker_prio;        // default configMAX_PRIORITIES - 2 (the coordinator runs at configMAX_PRIORITIES - 1)
 } kiban_panel_config_t;
 
 typedef struct {
