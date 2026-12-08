@@ -7,6 +7,8 @@
 #define KIBAN_PIN_I2C_SCL     1
 #define KIBAN_PIN_IOEXP_INT   2    // TCA9555 INT, open drain, low while an input changed and was not read
 #define KIBAN_PIN_TOUCH_INT   5
+#define KIBAN_PIN_LIGHT_COOL  6    // front light, YX6016N cool channel EN / PWM, high = on [source] config.h:100
+#define KIBAN_PIN_LIGHT_WARM  7    // front light, YX6016N warm channel EN / PWM, high = on [source] config.h:101
 #define KIBAN_PIN_USB_SW      36   // ANA_SW: high = USB-C on USB-Serial/JTAG, low = OTG/HS PHY (research/005)
 #define KIBAN_PIN_TOP_KEY     61   // BOOT strap, low = pressed, no board pull-up: internal pull-up required [measured]
 

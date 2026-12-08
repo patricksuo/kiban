@@ -11,7 +11,7 @@ board facts). Reviewed once (Gemini 4 Neon); its findings were checked against t
   which board, and what that changes for products.
 - The Plus bring-up (`kiban_board_init()` on the S31) and the rules it keeps.
 - Not in scope: the panel driver itself (004), bunko's two-size, two-depth `bk_gfx` (bunko doc), Plus features
-  beyond a list (front light, camera, modem).
+  beyond a list (camera, modem; the front light is design/007).
 
 ## 1. Choosing the board and building
 
@@ -128,7 +128,7 @@ which include `kiban/epd.h` without `sdkconfig.h`, building.
 | `sdcard.h` | 1-bit | yes (since 2026-12-05, §8), raw access too (2026-12-06, USB drive mode) | SDMMC slot 0 through the IOMUX, 4-bit: CLK 24, CMD 25, D0–D3 20–23 `[source]` (= the S31's slot-0 IOMUX pins); internal pull-ups; no power-enable, card-detect or LDO line |
 | `audio.h` | BT module | later | same scheme `[source]`: I²S BCLK 42 / WS 43 / DOUT 44 / DIN 45, AT UART TX 39 / RX 38, amp enable P04, amp and BT on rail P14 |
 | `kiban_usb` | as today | yes (2026-12-06, §8): high-speed OTG + UTMI PHY, port switched by GPIO36 (`kiban_board_usb_route_otg`) | the vendor runs the USB SD reader on the S31's high-speed UTMI port, switched by GPIO36 `[source]` |
-| front light (new) | — | later | GPIO6 cool, GPIO7 warm, vendor caps duty at 10 % `[source]` |
+| `light.h` (front light) | `kiban_light_present()` false, the rest `ESP_ERR_NOT_SUPPORTED` | yes (design/007): LEDC PWM, duty capped at the vendor's 10 %, off in `kiban_power_prepare()`, on restart and around light sleep; not run on a device `[to-verify]` | GPIO6 cool, GPIO7 warm (YX6016N EN / PWM, high = on), vendor caps duty at 10 % `[source]` |
 | camera, 4G modem | — | not planned | |
 
 "Later" means:
@@ -159,6 +159,7 @@ which include `kiban/epd.h` without `sdkconfig.h`, building.
 7. GPIO61 input with the internal pull-up.
 8. Core 0 check (§4.4).
 9. No charger writes (§4.3).
+10. The front light's GPIO6 / GPIO7 low outputs, its lock and restart handler (design/007).
 
 ### 4.2 Expander bits
 

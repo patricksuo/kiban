@@ -14,18 +14,24 @@
 #include "ioexp_port.h"
 #include "kiban/charger.h"
 #include "kiban/ioexp.h"
+#include "kiban/light.h"
 #include "kiban/sdcard.h"
 #include "pins.h"
+#include "plus_light.h"
 
 static const char *TAG = "kiban.power";
 
 esp_err_t kiban_power_quiesce(void) { return ESP_OK; }   // amp and touch sleep are not ours yet (§3)
 
-// SD card unmounted (as on the E-Ink 4; the caller closes its own files first), motor off and the panel rails forced
-// off (the caller may not own the panel: forcing is the abort path, design/004 §4.4). Returns the first error of
-// the rails / motor steps (an unmount error is only logged); every step runs.
+// Front light off (both pins low, as the vendor before cutting its standby rails and before the power-off pulse
+// [source] eink4_plus_power_hw.cc:173, :291; design/007), SD card unmounted (as on the E-Ink 4; the caller closes its
+// own files first), motor off and the panel rails forced off (the caller may not own the panel: forcing is the abort
+// path, design/004 §4.4). Returns the first error of the rails / motor steps (an unmount error is only logged);
+// every step runs.
 esp_err_t kiban_power_prepare(void)
 {
+    kiban_light_off();
+    plus_light_force_low();   // also when the light's lock is not there (board init did not finish)
     const esp_err_t sd = kiban_sd_unmount();
     if (sd != ESP_OK) ESP_LOGW(TAG, "prepare: SD unmount %s", esp_err_to_name(sd));
     gpio_set_level(PLUS_PIN_XOE, 0);
@@ -46,7 +52,11 @@ esp_sleep_wakeup_cause_t kiban_power_light_sleep(const kiban_wake_cfg_t *w)
         gpio_wakeup_enable(KIBAN_PIN_IOEXP_INT, GPIO_INTR_LOW_LEVEL);
         esp_sleep_enable_gpio_wakeup();
     }
+    // The front light's PWM gives no output in light sleep (LEDC's default sleep mode, design/007): off before it,
+    // the last setting back after it.
+    plus_light_suspend();
     esp_err_t err = esp_light_sleep_start();
+    plus_light_resume();
     if (w->power_key) gpio_wakeup_disable(KIBAN_PIN_IOEXP_INT);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "light sleep rejected: %s", esp_err_to_name(err));

@@ -1,7 +1,8 @@
 // E-Ink 4 Plus (ESP32-S31) bring-up, design/005 §4.1. Writes only: the panel bus GPIOs (safe levels), GPIO36 (USB
 // routing, high), TCA9555 port 0 P00..P03 (panel power off, motor off), P04 low (amp off), P05 on if off, port 1
 // P13 low at every boot and P12 / P14 high where they are not already driving high, as the stock firmware sets
-// them. Nothing is ever switched off except the panel rails and the motor; the charger is not written.
+// them. Nothing is ever switched off except the panel rails and the motor; the charger is not written. Last, the
+// front light's GPIO6 / GPIO7 as low outputs (design/007).
 #include "kiban/board.h"
 
 #include "driver/gpio.h"
@@ -14,6 +15,7 @@
 #include "ioexp_port.h"
 #include "kiban/ioexp.h"
 #include "pins.h"
+#include "plus_light.h"
 #include "plus_pins.h"
 #include "plus_power.h"
 #include "riscv/csr.h"
@@ -166,6 +168,9 @@ esp_err_t kiban_board_init(const kiban_board_cfg_t *cfg)
 
     // 9. Charger: read only on this board until the cell's rated charge voltage is known.
     ESP_LOGI(TAG, "charger left as found (read only on the Plus, design/005 §4.3)");
+
+    // 10. Front light pins low outputs, after the rails above (design/007).
+    ESP_RETURN_ON_ERROR(plus_light_init(), TAG, "front light");
 
     ESP_LOGI(TAG, "board up (%s)", kiban_board_name());
     return ESP_OK;

@@ -1,13 +1,13 @@
 # One component, two boards (design/005 §1). Requirements are collected before the configuration exists
 # (early expansion), so they follow IDF_TARGET; the sources follow CONFIG_KIBAN_BOARD_*.
 set(srcs "src/i2c_dev.c" "src/ioexp.c" "src/sensors.c" "src/charger.c" "src/battery.c" "src/battery_soc.c"
-         "src/keys.c")
+         "src/keys.c" "src/light_duty.c")
 set(board "")
 set(panel "")
 
 if(IDF_TARGET STREQUAL "esp32s31")
     set(priv_req log freertos esp_timer heap esp_system esp_hw_support esp_driver_gptimer esp_driver_dma
-                 esp_hal_lcd esp_hal_i2s esp_hal_rmt esp_hal_gpio esp_hal_usb esp_mm)
+                 esp_hal_lcd esp_hal_i2s esp_hal_rmt esp_hal_gpio esp_hal_usb esp_mm esp_driver_ledc)
 else()
     set(priv_req log freertos esp_timer esp_driver_spi heap esp_driver_i2s esp_driver_uart esp_hal_usb)
 endif()
@@ -17,7 +17,7 @@ if(NOT CMAKE_BUILD_EARLY_EXPANSION)
         set(board "eink4")
         list(APPEND srcs "src/board/eink4/board.c" "src/board/eink4/epd.c" "src/board/eink4/touch.c"
                          "src/board/eink4/sdcard.c" "src/board/eink4/haptic.c" "src/board/eink4/audio.c"
-                         "src/board/eink4/power.c" "src/board/eink4/keys_hw.c")
+                         "src/board/eink4/power.c" "src/board/eink4/keys_hw.c" "src/board/eink4/light.c")
     elseif(CONFIG_KIBAN_BOARD_EINK4PLUS)
         set(board "eink4plus")
         set(panel "src/panel/plus_power.c" "src/panel/plus_bus.c" "src/panel/plus_engine.c"
@@ -26,7 +26,7 @@ if(NOT CMAKE_BUILD_EARLY_EXPANSION)
         list(APPEND srcs "src/board/eink4plus/board.c" "src/board/eink4plus/touch.c"
                          "src/board/eink4plus/haptic.c" "src/board/eink4plus/power.c"
                          "src/board/eink4plus/keys_hw.c" "src/board/eink4plus/stubs.c"
-                         "src/board/eink4plus/sdcard.c" ${panel})
+                         "src/board/eink4plus/sdcard.c" "src/board/eink4plus/light.c" ${panel})
     else()
         message(FATAL_ERROR "kiban: no board selected (CONFIG_KIBAN_BOARD_*)")
     endif()

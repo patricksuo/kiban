@@ -28,12 +28,13 @@ esp_err_t kiban_power_quiesce(void);
 
 // Close everything kiban owns before sleep / power-off: audio (amp off, I2S/UART released), panel to deep
 // sleep if initialised, touch to sleep, SD card unmounted, motor off. The caller closes its own files first.
-// Plus: SD card unmounted, motor off, panel rails forced off.
+// Plus: front light off (kiban/light.h), SD card unmounted, motor off, panel rails forced off.
 esp_err_t kiban_power_prepare(void);
 
 // Light sleep: RAM and peripherals keep state; returns the wake cause. USB-Serial/JTAG may drop.
 // Plus: power_key wakes on the expander INT line (GPIO2, low), which the TCA9555 pulls low when an input changes
 // (POWER is TCA P17); the inputs are read just before sleeping so the line starts high [to-verify on the device].
+// The front light is off while asleep and back at its last setting after (design/007).
 esp_sleep_wakeup_cause_t kiban_power_light_sleep(const kiban_wake_cfg_t *wake);
 
 // Hardware power-off via the power-switch chip. On battery it does not return. Returns

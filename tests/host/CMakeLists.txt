@@ -19,6 +19,11 @@ target_include_directories(test_battery_soc PRIVATE ${KIBAN}/include)
 target_link_libraries(test_battery_soc PRIVATE m)
 add_test(NAME battery_soc COMMAND test_battery_soc)
 
+# Front light duties: the cap and the warmth mix (design/007).
+add_executable(test_light_duty test_light_duty.c ${KIBAN}/src/light_duty.c)
+target_include_directories(test_light_duty PRIVATE ${KIBAN}/src)
+add_test(NAME light_duty COMMAND test_light_duty)
+
 # Generator vs reference, once per bus pixel order (PHASE_BUS_PX0_MSB, design/004 §1.1).
 foreach(msb 1 0)
     add_executable(test_phase_gen_msb${msb} test_phase_gen.c ${PANEL}/phase_gen.c ${PANEL}/plus_waveforms.c)
