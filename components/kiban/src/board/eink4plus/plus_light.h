@@ -3,10 +3,12 @@
 
 #include "esp_err.h"
 
-// End of kiban_board_init(), after the rail bring-up: both pins low outputs, the lock, the esp_restart() handler
-// that forces them low. LEDC is set up at the first kiban_light_set() with a brightness above 0.
+// End of kiban_board_init(), after the rail bring-up: LEDC's timer and both channels configured at duty 0 and stopped
+// at idle level 0 (both pins low, never plain GPIO outputs first: light.c), the lock, the esp_restart() handler that
+// forces them low.
 esp_err_t plus_light_init(void);
-// Both pins low now, without the lock (power-off, the restart handler): the PWM stopped at idle level 0.
+// Both pins low now, without the lock (power-off, the restart handler): the PWM stopped at idle level 0. Nothing
+// before plus_light_init() (the pins are not kiban's yet).
 void plus_light_force_low(void);
 // Light sleep: the light off before it (LEDC's default sleep mode gives no output while asleep, design/007), the last
 // values restored after it.

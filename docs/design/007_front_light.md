@@ -1,13 +1,16 @@
 # 007 · Front light (E-Ink 4 Plus)
 
-Status: step 1 (the API and its board code). Nothing here has run on a device: every device-side statement is
-`[to-verify]` until it has.
+Status: the API and its board code are in use by bunko (its menu and settings, bunko design/005, 006). On the device
+(E-Ink 4 Plus, 2026-12-08, by eye) the light comes on, the channels are as the vendor's source says and the 10 % cap
+is kept by the user's decision (§1); every other device-side statement is `[to-verify]`.
 
 ## 1. Facts
 
 | Fact | Evidence |
 |---|---|
 | Two LED channels through a YX6016N driver: cool on GPIO6, warm on GPIO7, each pin the channel's EN / PWM input, active high | `[source]` vendor board config (github.com/CloudZao/Metalio-E-INK4-Plus @ 4b607a1, MIT) `config.h:100-102` |
+| The light comes on; brightness 100 with warmth 0 looks cool, with warmth 100 yellow (so GPIO6 = cool, GPIO7 = warm); off puts it out | `[measured]` by eye, 2026-12-08, the Plus, bunko's console `light` |
+| The vendor's 10 % cap stays (user's decision, 2026-12-08) | decision |
 | The vendor drives them with LEDC: low-speed mode, timer 0, channels 0 / 1, 20 kHz, 10-bit, `LEDC_AUTO_CLK`, output not inverted | `[source]` `frontlight.cc:20-25`, `:257-277`; `frontlight.h:45` (20 kHz default) |
 | The vendor caps each channel's duty at 10 % (`BOARD_FRONTLIGHT_MAX_OUTPUT_PERCENT 10`): duty = 1023 × brightness × 10 / 10000; the warmth (0..100) mixes it: cool min(100, 2 × (100 − warmth)) %, warm min(100, 2 × warmth) % | `[source]` `config.h:103`, `frontlight.cc:328-334` |
 | Why the cap is 10 %: not stated | `[source]` (absence); unknown |
@@ -32,25 +35,29 @@ Status: step 1 (the API and its board code). Nothing here has run on a device: e
 
 ## 3. Board code (Plus, `src/board/eink4plus/light.c`)
 
-- `kiban_board_init()` ends with the pins as low GPIO outputs (after the rails and the expander: nothing drives them
-  before that), the lock, and an `esp_restart()` handler that forces them low. The vendor's boot deferral is not
-  copied.
-- LEDC (timer 0, channels 0 and 1) is set up at the first `kiban_light_set()` with a brightness above 0; kiban uses no
-  other LEDC timer or channel.
+- `kiban_board_init()` ends (after the rails and the expander: nothing drives the pins before that) with LEDC's timer 0
+  and channels 0 / 1 configured at duty 0, both stopped at idle level 0 and the timer paused, so the pins are low and
+  LEDC's from then on; then the lock and an `esp_restart()` handler that forces them low. kiban uses no other LEDC
+  timer or channel. The vendor's boot deferral is not copied.
+- The pins are never set up as plain GPIO outputs first. `gpio_config()` with an output reserves the pin
+  (`esp_gpio_reserve`), and LEDC's channel set-up reserves it again and then logs `GPIO n is not usable, maybe
+  conflict with others` (the output still works) `[source]` ESP-IDF v6.1 `esp_driver_gpio/src/gpio.c:388-392`,
+  `esp_driver_ledc/src/ledc.c:822-829`; seen on the device with the earlier set-up `[measured]` 2026-12-08.
 - Paths that leave both pins low:
   - `kiban_power_prepare()` (so `kiban_power_off()` too, which calls it before the P13 pulses);
   - the `esp_restart()` shutdown handler;
   - `kiban_power_light_sleep()`: the light off before `esp_light_sleep_start()` and the last setting back after it
     (the default sleep mode gives no output anyway; this makes the level while asleep ours: low).
   - Not covered: a panic or a watchdog reset (kiban has no hook there); at the reset the pins go back to their
-    default and the next `kiban_board_init()` drives them low. Whether the YX6016N inputs have a pull-down that keeps
+    default and the next `kiban_board_init()` holds them low. Whether the YX6016N inputs have a pull-down that keeps
     the light off while the pins float is `[to-verify]`.
 - A product that enables automatic light sleep (tickless idle) would see the light go out during idle; that needs
   `LEDC_SLEEP_MODE_KEEP_ALIVE` and a measurement, not done.
 
 ## 4. To verify on the device
 
-- The light at a few settings (both channels, warmth 0 / 50 / 100), and that 10 % is a usable maximum.
+- Warmth 25 / 50 / 75 and low brightness levels by eye; the evenness of the light.
 - No flicker at 20 kHz on the glass; no audible whine.
+- No `not usable` warning at boot or at the first light with the set-up above.
 - The pins low and the light off after `kiban_power_off()`, a restart, a light sleep, a panic.
 - LEDC's clock source as chosen on the chip.
