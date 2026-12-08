@@ -1,8 +1,8 @@
 # 007 · Front light (E-Ink 4 Plus)
 
-Status: the API and its board code are in use by bunko (its menu and settings, bunko design/005, 006). On the device
-(E-Ink 4 Plus, 2026-12-08, by eye) the light comes on, the channels are as the vendor's source says and the 10 % cap
-is kept by the user's decision (§1); every other device-side statement is `[to-verify]`.
+Status: the API and its board code are in use by bunko (its menus, bunko design/005 §3). On the device (E-Ink 4 Plus,
+2026-12-08) the light comes on, the channels are as the vendor's source says (by eye), the set-up logs no warning
+(§3) and the 10 % cap is kept by the user's decision (§1); every other device-side statement is `[to-verify]`.
 
 ## 1. Facts
 
@@ -42,7 +42,8 @@ is kept by the user's decision (§1); every other device-side statement is `[to-
 - The pins are never set up as plain GPIO outputs first. `gpio_config()` with an output reserves the pin
   (`esp_gpio_reserve`), and LEDC's channel set-up reserves it again and then logs `GPIO n is not usable, maybe
   conflict with others` (the output still works) `[source]` ESP-IDF v6.1 `esp_driver_gpio/src/gpio.c:388-392`,
-  `esp_driver_ledc/src/ledc.c:822-829`; seen on the device with the earlier set-up `[measured]` 2026-12-08.
+  `esp_driver_ledc/src/ledc.c:822-829`; seen on the device with the earlier set-up, and gone with this one (no
+  warning at boot or at the first light) `[measured]` 2026-12-08.
 - Paths that leave both pins low:
   - `kiban_power_prepare()` (so `kiban_power_off()` too, which calls it before the P13 pulses);
   - the `esp_restart()` shutdown handler;
@@ -58,6 +59,5 @@ is kept by the user's decision (§1); every other device-side statement is `[to-
 
 - Warmth 25 / 50 / 75 and low brightness levels by eye; the evenness of the light.
 - No flicker at 20 kHz on the glass; no audible whine.
-- No `not usable` warning at boot or at the first light with the set-up above.
 - The pins low and the light off after `kiban_power_off()`, a restart, a light sleep, a panic.
 - LEDC's clock source as chosen on the chip.
