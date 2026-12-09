@@ -184,12 +184,12 @@ cell is likely a 4.4 V one (research/005); writing the charger is not allowed un
 
 - `kiban_board_init()` behaves as `leave_charger = true`.
 - In `charger.c`, `kiban_charger_apply()` and `kiban_charger_set_enabled()` return `ESP_ERR_NOT_SUPPORTED` on the
-  Plus without any I²C traffic. So the battery temperature gate cannot write either.
+  Plus without any I²C traffic. So the battery's temperature and voltage gates cannot write either.
 - `kiban_board_charger_ok()` stays `bool` and returns false; the log says why (read-only board). bunko's message
   "charging stays disabled" is wrong on the Plus (charging runs under the stock settings) and changes (§5).
 - Two fixes found on the way, both boards: `charger.c` creates its lock lazily and assumes the first call is in
   board init (not true when board init skips the charger): create it once safely, as `i2c_dev.c` does.
-  `battery.c` `temperature_gate()` returns before writing `*blocked` when the policy is not in force: set it first.
+  `battery.c` `charge_gates()` sets the two `*_blocked` fields before it returns when the policy is not in force.
 
 ### 4.4 Core 0
 

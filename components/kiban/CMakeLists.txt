@@ -1,7 +1,7 @@
 # One component, two boards (design/005 §1). Requirements are collected before the configuration exists
 # (early expansion), so they follow IDF_TARGET; the sources follow CONFIG_KIBAN_BOARD_*.
 set(srcs "src/i2c_dev.c" "src/ioexp.c" "src/sensors.c" "src/charger.c" "src/battery.c" "src/battery_soc.c"
-         "src/keys.c" "src/light_duty.c")
+         "src/charge_gate.c" "src/keys.c" "src/light_duty.c")
 set(board "")
 set(panel "")
 

@@ -19,6 +19,11 @@ target_include_directories(test_battery_soc PRIVATE ${KIBAN}/include)
 target_link_libraries(test_battery_soc PRIVATE m)
 add_test(NAME battery_soc COMMAND test_battery_soc)
 
+# The charging voltage gate: stop / resume thresholds and the readings in a row.
+add_executable(test_charge_gate test_charge_gate.c ${KIBAN}/src/charge_gate.c)
+target_include_directories(test_charge_gate PRIVATE ${KIBAN}/src)
+add_test(NAME charge_gate COMMAND test_charge_gate)
+
 # Front light duties: the cap and the warmth mix (design/007).
 add_executable(test_light_duty test_light_duty.c ${KIBAN}/src/light_duty.c)
 target_include_directories(test_light_duty PRIVATE ${KIBAN}/src)

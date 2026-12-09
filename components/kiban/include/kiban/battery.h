@@ -1,5 +1,6 @@
-// One entry point for products: read gauge + charger, decide the charging state, apply the
-// temperature gate, feed the SOC estimator. "External power present" cannot be read directly
+// One entry point for products: read gauge + charger, decide the charging state, apply the temperature gate and the
+// voltage gate (charging off at 4250 mV by the gauge until back at 4150 mV: a backstop for a charger that passes its
+// limit, research/003), feed the SOC estimator. "External power present" cannot be read directly
 // (the charger's D+/D- detection is off, VBUS_STAT reads 0): it is inferred from the charger state.
 #pragma once
 
@@ -28,6 +29,7 @@ typedef struct {
     uint8_t display_pct;
     bool critical;        // power off now (IR-compensated voltage below ~3.35 V)
     bool temp_blocked;    // charging stopped by the temperature gate
+    bool volt_blocked;    // charging stopped by the voltage gate (the cell at 4250 mV, until back at 4150 mV)
     bool charger_ok;      // charge policy applied and verified
 } kiban_battery_t;
 

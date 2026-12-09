@@ -272,6 +272,8 @@ actual; its default is 1000 mA = 960 mA actual, `[source] metalio_board_periph.c
 | Idempotent boot | Next boot reports "already set" and only confirms charging is enabled |
 | Charger state vs. current | With the cell at 4300 mV (above VREG 4200) and USB attached, CHRG_STAT reads 1 ("pre-charge / CC") while the gauge shows −45 mA: the system draws from the cell. "Charging" therefore requires CHRG_STAT ≥ 1 **and** current flowing in |
 | 0x1A | `0xbd`; bit 7 set by the vendor init (meaning unknown without a datasheet; possibly an NTC-ignore bit `[to-verify]`). kiban does not write it; a temperature gate (0–45 °C on the gauge temperature) is applied in software |
+| Charge end on one unit (2026-12-07 to 12-09, VREG 4200 mV, registers 0x00–0x1C unchanged) | Two charges tapered with CHRG_STAT "CV" at 4155–4169 mV by the gauge. Every charge after them ran with CHRG_STAT "CC" to 4290–4303 mV at 400 mA and ended at 4261 mV, with 0x1F bit 6 (battery fault in the BQ25620's map, which 0x02–0x1F otherwise fit) coming and going: the figures are that map's over-voltage protection (trip 103–105 % of VREG, release 101–103 %) with the gauge about 20 mV under the charger's pin `[inference]`. Why regulation stopped taking hold is not known. The stock firmware holds the same cell at 4379 mV (VREG 4400) |
+| Voltage gate | `kiban_battery_poll` turns charging off when the gauge reads 4250 mV or more twice in a row and on again at 4150 mV or less twice in a row (`src/charge_gate.c`, host test). A charger that holds 4200 mV shows the gauge at most about 4180 mV and never meets it. It acts only while the product polls: with the board off, the charger ends the charge by itself |
 
 ## Wi-Fi (scan only)
 
