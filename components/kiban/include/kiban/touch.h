@@ -43,6 +43,13 @@ esp_err_t kiban_touch_init(void);
 esp_err_t kiban_touch_read(kiban_touch_point_t *out);
 // INT line level (E-Ink 4 GPIO1, Plus GPIO5; active low while a report is pending).
 bool kiban_touch_int_active(void);
+// Contacts begun since the start, counted on the INT line without I2C (E-Ink 4 Plus: the controller pulses INT at
+// every report while a finger is down, under 12 ms apart [measured: 668 of 668 gaps]; activity after KIBAN_TOUCH_CONTACT_GAP_MS of silence is a new contact). For
+// the stretch in which the touch controller may not be read (kiban_panel_bus_quiet()): the difference across it is
+// the number of contacts that began in it, and kiban_touch_read() afterwards still gives the last one's place with
+// fingers 0 [measured] research/005. Always 0 on the E-Ink 4.
+#define KIBAN_TOUCH_CONTACT_GAP_MS 60
+uint32_t kiban_touch_contacts(void);
 esp_err_t kiban_touch_sleep(void);   // 0xA5 = 0x03; wake needs kiban_touch_reset()
 esp_err_t kiban_touch_reset(void);   // reset pulse via TCA9555 P1.1, then 120 ms settle
 

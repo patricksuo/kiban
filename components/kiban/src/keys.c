@@ -48,6 +48,12 @@ static void sample(bool raw[KIBAN_KEY_COUNT])
         prev[i] = s_k[i].raw;
     }
     kiban_keys_hw_sample(raw, prev);
+    if (kiban_keys_hw_bus_quiet()) {   // no touch read: the cover keys and the last touch report stay as they were
+        raw[KIBAN_KEY_COVER_LEFT] = prev[KIBAN_KEY_COVER_LEFT];
+        raw[KIBAN_KEY_COVER_MIDDLE] = prev[KIBAN_KEY_COVER_MIDDLE];
+        raw[KIBAN_KEY_COVER_RIGHT] = prev[KIBAN_KEY_COVER_RIGHT];
+        return;
+    }
     if (s_cfg.cover_keys) {
         kiban_touch_point_t p;
         s_touch_ok = kiban_touch_read(&p) == ESP_OK;

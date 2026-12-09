@@ -107,8 +107,13 @@ esp_err_t kiban_panel_submit(const uint8_t *fb, size_t stride, kiban_rect_t regi
                              uint32_t timeout_ms);
 
 // True while kiban_panel_submit() runs (any task may ask). Products keep other I2C traffic off the bus meanwhile
-// (design/005 §8: a quiet window; the panel checks PWR_GOOD over I2C every 11.8 ms phase).
+// (design/005 §8: a quiet window; the panel checks PWR_GOOD over I2C every 11.8 ms phase). kiban_keys_poll() may
+// still be called: it then takes POWER and the volume keys from the panel's own read and makes no transfer.
 bool kiban_panel_busy(void);
+
+// True for the part of a submit in which the panel drives its rails and scans (it then reads the expander itself,
+// every 11.8 ms slot and in its power waits). The rest of a submit only computes: other I2C may run there.
+bool kiban_panel_bus_quiet(void);
 
 // Statistics of the last submit.
 kiban_panel_stats_t kiban_panel_last_stats(void);

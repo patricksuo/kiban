@@ -79,3 +79,5 @@ kiban_cover_key_t kiban_touch_cover_key(uint16_t x, uint16_t y)
     if (x == 240) return KIBAN_COVER_RIGHT;
     return KIBAN_COVER_NONE;
 }
+
+uint32_t kiban_touch_contacts(void) { return 0; }

@@ -3,9 +3,13 @@
 // device [measured] research/005. Reset (TCA P12) is shared with the modem and camera and is not touched.
 #include "kiban/touch.h"
 
+#include <stdatomic.h>
+
 #include "driver/gpio.h"
 #include "driver/i2c_master.h"
+#include "esp_attr.h"
 #include "esp_check.h"
+#include "esp_timer.h"
 #include "i2c_dev.h"
 #include "kiban/board.h"
 #include "pins.h"
@@ -17,6 +21,23 @@ static i2c_master_dev_handle_t s_dev;
 #define XFER_TIMEOUT_MS 20
 #define COVER_Y   1600
 #define COVER_TOL 30      // vendor TOUCH_VK_TOL [source] VB/config.h
+
+// INT falls at every report while a finger is down [measured] research/005: under 12 ms apart (668 of 668 gaps in
+// contacts), 45 ms and more between two contacts, the line never seen low by a 15 ms poll. An edge after
+// KIBAN_TOUCH_CONTACT_GAP_MS without one begins a contact.
+static _Atomic uint32_t s_contacts;
+static int64_t s_edge_at;       // ISR only
+
+static void IRAM_ATTR int_isr(void *arg)
+{
+    (void)arg;
+    const int64_t now = esp_timer_get_time();
+    const int64_t gap = now - s_edge_at;
+    if (!s_edge_at || gap > KIBAN_TOUCH_CONTACT_GAP_MS * 1000LL) atomic_fetch_add(&s_contacts, 1);
+    s_edge_at = now;
+}
+
+uint32_t kiban_touch_contacts(void) { return atomic_load(&s_contacts); }
 
 esp_err_t kiban_touch_init(void)
 {
@@ -31,8 +52,12 @@ esp_err_t kiban_touch_init(void)
         ESP_RETURN_ON_ERROR(i2c_master_bus_add_device(bus, &cfg, &s_dev), TAG, "add device");
     }
     const gpio_config_t intr = {.pin_bit_mask = 1ULL << KIBAN_PIN_TOUCH_INT, .mode = GPIO_MODE_INPUT,
-                                .pull_up_en = GPIO_PULLUP_ENABLE};
+                                .pull_up_en = GPIO_PULLUP_ENABLE, .intr_type = GPIO_INTR_NEGEDGE};
     ESP_RETURN_ON_ERROR(gpio_config(&intr), TAG, "int gpio");
+    const esp_err_t ie = gpio_install_isr_service(0);   // INVALID_STATE: the product installed it already
+    ESP_RETURN_ON_FALSE(ie == ESP_OK || ie == ESP_ERR_INVALID_STATE, ie, TAG, "isr service");
+    gpio_isr_handler_remove(KIBAN_PIN_TOUCH_INT);
+    ESP_RETURN_ON_ERROR(gpio_isr_handler_add(KIBAN_PIN_TOUCH_INT, int_isr, NULL), TAG, "int isr");
     return ESP_OK;
 }
 

@@ -334,7 +334,14 @@ manabu stays an E-Ink 4 build.
       input (a refused write logs an error and writes nothing);
     - no `i2c_master_probe` in kiban's components: "TPS asleep" = WAKEUP low on the latch and P07 high (TCA reads
       only);
-    - `kiban_panel_busy()`: products keep other I2C off the bus while a submit runs (bunko's input and guard do);
+    - `kiban_panel_busy()`: products keep other I2C off the bus while a submit runs (bunko's guard does). The part
+      that matters is `kiban_panel_bus_quiet()`: one run from its first check of the rails to the rails verified off
+      (a FAST page: ≈ 0.55 s of the 0.65 s; the rest of a submit only computes). In it the panel reads the expander
+      itself, once per 11.8 ms slot and in its power waits, and reads both input ports, so `kiban_keys_poll()`
+      still gives POWER and the volume keys there without a transfer of its own (the top key is a GPIO); it does
+      not read the touch controller there, whose contacts are counted on its INT line instead
+      (`kiban_touch_contacts()`, research/005). The slot's check grew from one byte to two: `[measured]` 0 late
+      slots, slot → ready max 11.0–11.08 ms of 11.77 ms, check max ≈ 0.62 ms (FAST, 25 °C);
       `kiban_keys_last_touch()` hands the touch report the key poll read to the product (one touch read per poll);
     - bunko's Plus build sets `CONFIG_I2C_ISR_IRAM_SAFE` (static internal RAM +2.8 KB with the other changes).
     - Diagnostics kept: the expander's real outputs against the shadow once per submit; run markers in `panel.c`;

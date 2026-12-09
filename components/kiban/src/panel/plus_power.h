@@ -35,6 +35,9 @@ esp_err_t plus_tca_pg(bool *pg);
 esp_err_t plus_tca_motor(bool on);
 // TCA input port 1 (P10 volume +, P11 volume -, both low while pressed).
 esp_err_t plus_tca_in1(uint8_t *v);
+// Port 1 as the last plus_tca_pg() read it (the refresh reads both input ports once per slot), if that was at most
+// max_age_ms ago. No I2C: for the keys while a refresh runs.
+bool plus_tca_in1_seen(uint8_t *v, uint32_t max_age_ms);
 // The TPS65185 sleeps: P00..P02 low on the TCA latch and P07 (PWR_GOOD, open drain) high, which it reads only while
 // the TPS sleeps [measured] research/005. TCA reads only, no transfer to the TPS.
 esp_err_t plus_tps_asleep(bool *asleep);

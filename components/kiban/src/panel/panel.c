@@ -104,6 +104,10 @@ static atomic_bool s_busy;   // kiban_panel_busy(): a submit is in progress
 
 bool kiban_panel_busy(void) { return atomic_load(&s_busy); }
 
+static atomic_bool s_quiet;   // kiban_panel_bus_quiet(): a run holds the bus (power-up to rails off)
+
+bool kiban_panel_bus_quiet(void) { return atomic_load(&s_quiet); }
+
 // Phase timing summed over the runs of one submit (kiban_panel_stats_t's means); reset at each submit.
 static struct {
     uint64_t ready, gen[2];
@@ -233,6 +237,17 @@ static esp_err_t run_one(const plus_wf_t *wf, uint16_t y0, uint16_t y1, uint16_t
         return derr != ESP_OK ? derr : ESP_ERR_INVALID_STATE;
     }
     return ESP_OK;
+}
+
+// One run with the bus kept to the panel: from the first check of the rails to the rails verified off the panel
+// reads the expander itself (and the keys' port with it, plus_power.c); outside it a submit only computes.
+static esp_err_t run_quiet(const plus_wf_t *wf, uint16_t y0, uint16_t y1, uint16_t col0, uint16_t col1,
+                           uint32_t timeout_ms, kiban_panel_stats_t *o)
+{
+    atomic_store(&s_quiet, true);
+    const esp_err_t err = run_one(wf, y0, y1, col0, col1, timeout_ms, o);
+    atomic_store(&s_quiet, false);
+    return err;
 }
 
 // Native byte of portrait pixel (px, py): line 683 - px, pixel py; high nibble = even native pixel.
@@ -394,8 +409,8 @@ esp_err_t kiban_panel_submit(const uint8_t *fb, size_t stride, kiban_rect_t r, k
         x0 = 0; y0 = 0; x1 = W; y1 = H;
         memset(s.glass, 0xFF, IMG_BYTES);
         memset(s.target, 0xFF, IMG_BYTES);
-        err = run_one(&s_push_wf, 0, 0, 0, 0, timeout_ms, &o);
-        if (err == ESP_OK) err = run_one(&plus_wf_gc16, 0, 0, 0, 0, timeout_ms, &o);
+        err = run_quiet(&s_push_wf, 0, 0, 0, 0, timeout_ms, &o);
+        if (err == ESP_OK) err = run_quiet(&plus_wf_gc16, 0, 0, 0, 0, timeout_ms, &o);
         if (err != ESP_OK) goto out;
     }
 
@@ -403,7 +418,7 @@ esp_err_t kiban_panel_submit(const uint8_t *fb, size_t stride, kiban_rect_t r, k
     o.region = (kiban_rect_t){(int16_t)x0, (int16_t)y0, (int16_t)(x1 - x0), (int16_t)(y1 - y0)};
     fill_target(fb, stride, x0, y0, x1 - x0, y1 - y0, mode);
     // Native region: lines 683 - (x1 - 1) .. 683 - x0, bus bytes y0 / 4 .. y1 / 4.
-    err = run_one(wf_of(mode), (uint16_t)(LINES - x1), (uint16_t)(LINES - x0), (uint16_t)(y0 / 4),
+    err = run_quiet(wf_of(mode), (uint16_t)(LINES - x1), (uint16_t)(LINES - x0), (uint16_t)(y0 / 4),
                   (uint16_t)(y1 / 4), timeout_ms, &o);
     if (err == ESP_OK) {
         memcpy(s.glass, s.target, IMG_BYTES);

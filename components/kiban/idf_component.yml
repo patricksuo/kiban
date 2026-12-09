@@ -1,4 +1,4 @@
-version: "0.6.1"
+version: "0.6.2"
 description: Board SDK for the Metalio E-Ink 4 (ESP32-S3, SSD1677, CST816S). Pure C.
 url: https://github.com/patricksuo/kiban
 license: MIT

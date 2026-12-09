@@ -75,6 +75,12 @@ watchdog (reset every 8.75 s, saved PC in `s_test_psram`), so `CONFIG_SPIRAM_MEM
   low while pressed, **no board pull-up**: it needs the internal pull-up, otherwise it reads 0 always.
 - Touch FT6336U: chip id 0x64, firmware 0x04. Coordinates are portrait, x 0–683, y 0–1215 (a corner tap gave
   621, 1215). The three bezel keys report fixed points at y = 1600: left x = 100, middle x = 200, right x = 300.
+- Touch INT (GPIO5) and the report after a lift (2026-12-09, by hand during page turns, 54 refreshes with a touch)
+  `[measured]`: INT falls at every report while a finger is down, under 12 ms apart (668 of 668 gaps inside
+  contacts), and is never seen low by a 15 ms poll; between two contacts the gaps were 45 ms and more (1 in 45–60,
+  2 in 60–100, 43 over 100). A read after the finger has lifted answers with fingers 0, event 1 (lift) and the last
+  contact's coordinates, on the panel and on the bezel keys alike. So contacts can be counted without I2C and the
+  last one's place read afterwards (`kiban_touch_contacts()`).
 - Motor on P03 (high = on) works.
 - Download mode by keys not confirmed: the stock "power off" is a standby, not a power cut, so the strapping
   pin is not sampled.

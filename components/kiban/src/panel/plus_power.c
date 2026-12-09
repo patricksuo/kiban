@@ -2,6 +2,7 @@
 // Register addresses and bit meanings: TI SLVSAQ8G §8.6 (DS). Sequence: design/004 §4.2/§4.3.
 #include "plus_power.h"
 
+#include <stdatomic.h>
 #include <string.h>
 
 #include "driver/gpio.h"
@@ -79,12 +80,44 @@ esp_err_t plus_tca_ctrl(uint8_t mask, uint8_t value)
     return kiban_ioexp_port_update_as(IOEXP_OWNER_PANEL, 0, (uint8_t)(mask & PLUS_TCA_CTRL_MASK), value);
 }
 
-esp_err_t plus_tca_pg(bool *pg)
+// Port 1 as plus_tca_pg() last read it, and when (esp_timer's milliseconds, low 32 bits; 0 = never). Two words
+// written one after the other: a reader between them sees the new byte with the old time, which only makes a fresh
+// reading look one slot older.
+static _Atomic uint32_t s_in1_byte, s_in1_ms;
+
+static void in1_seen(uint8_t v)
+{
+    const uint32_t now = (uint32_t)(esp_timer_get_time() / 1000);
+    atomic_store(&s_in1_byte, v);
+    atomic_store(&s_in1_ms, now ? now : 1);
+}
+
+// Port 1 alone, for the keys, where a wait of the power sequence does not read the expander's inputs by itself.
+static void in1_peek(void)
 {
     uint8_t v;
-    esp_err_t err = tca_rd(TCA_IN0, &v, 1);
-    if (err == ESP_OK) *pg = (v & PLUS_TCA_PWR_GOOD) != 0;
+    if (tca_rd(TCA_IN0 + 1, &v, 1) == ESP_OK) in1_seen(v);
+}
+
+esp_err_t plus_tca_pg(bool *pg)
+{
+    // Both input ports in the one transfer: port 1 has the keys, which nothing else may read while a refresh runs
+    // (design/005 §8), so the refresh's own read carries them.
+    uint8_t v[2];
+    esp_err_t err = tca_rd(TCA_IN0, v, 2);
+    if (err == ESP_OK) {
+        *pg = (v[0] & PLUS_TCA_PWR_GOOD) != 0;
+        in1_seen(v[1]);
+    }
     return err;
+}
+
+bool plus_tca_in1_seen(uint8_t *v, uint32_t max_age_ms)
+{
+    const uint32_t at = atomic_load(&s_in1_ms);
+    if (!at || (uint32_t)(esp_timer_get_time() / 1000) - at > max_age_ms) return false;
+    *v = (uint8_t)atomic_load(&s_in1_byte);
+    return true;
 }
 
 esp_err_t plus_tca_motor(bool on)
@@ -95,11 +128,12 @@ esp_err_t plus_tca_motor(bool on)
 
 esp_err_t plus_tps_asleep(bool *asleep)
 {
-    uint8_t out0, in0;
+    uint8_t out0, in[2];   // both input ports: port 1 for the keys, as plus_tca_pg()
     esp_err_t err = tca_rd(TCA_OUT0, &out0, 1);
-    if (err == ESP_OK) err = tca_rd(TCA_IN0, &in0, 1);
+    if (err == ESP_OK) err = tca_rd(TCA_IN0, in, 2);
     if (err != ESP_OK) return err;
-    *asleep = !(out0 & PLUS_TCA_CTRL_MASK) && (in0 & PLUS_TCA_PWR_GOOD);
+    in1_seen(in[1]);
+    *asleep = !(out0 & PLUS_TCA_CTRL_MASK) && (in[0] & PLUS_TCA_PWR_GOOD);
     return ESP_OK;
 }
 
@@ -270,6 +304,7 @@ esp_err_t plus_pwr_down(plus_pwr_down_report_t *r)
                 break;
             }
             if (esp_timer_get_time() - t0 > PG_REG_OFF_BOUND_US) break;
+            in1_peek();   // this wait reads the TPS only: the keys' port once per turn of it
             vTaskDelay(1);
         }
         if (plus_tps_rd(TPS_INT1, &r->int1) != ESP_OK) r->int1 = 0xEE;

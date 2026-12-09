@@ -25,3 +25,5 @@ void kiban_keys_hw_sample(bool raw[KIBAN_KEY_COUNT], const bool prev[KIBAN_KEY_C
         raw[KIBAN_KEY_VOL_DOWN] = prev[KIBAN_KEY_VOL_DOWN];
     }
 }
+
+bool kiban_keys_hw_bus_quiet(void) { return false; }

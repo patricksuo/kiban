@@ -5,7 +5,9 @@
 #include "driver/gpio.h"
 #include "ioexp_port.h"
 #include "kiban/ioexp.h"
+#include "kiban/panel.h"
 #include "pins.h"
+#include "plus_power.h"
 
 esp_err_t kiban_keys_hw_init(void)
 {
@@ -14,15 +16,24 @@ esp_err_t kiban_keys_hw_init(void)
     return gpio_config(&io);
 }
 
+// While a refresh runs the expander is not read from here: the refresh reads both input ports once per slot
+// (11.8 ms) and its last port-1 byte is taken instead. Outside its slots (power-up, power-down: no read for longer
+// than SEEN_MAX_MS) the previous state is kept.
+#define SEEN_MAX_MS 40
+
+bool kiban_keys_hw_bus_quiet(void) { return kiban_panel_bus_quiet(); }
+
 void kiban_keys_hw_sample(bool raw[KIBAN_KEY_COUNT], const bool prev[KIBAN_KEY_COUNT])
 {
     raw[KIBAN_KEY_AI] = gpio_get_level(KIBAN_PIN_TOP_KEY) == 0;
     uint8_t in1;
-    if (kiban_ioexp_read_regs(KIBAN_IOEXP_REG_INPUT + 1, &in1, 1) == ESP_OK) {
+    const bool got = kiban_panel_bus_quiet() ? plus_tca_in1_seen(&in1, SEEN_MAX_MS)
+                                        : kiban_ioexp_read_regs(KIBAN_IOEXP_REG_INPUT + 1, &in1, 1) == ESP_OK;
+    if (got) {
         raw[KIBAN_KEY_POWER] = !(in1 & KIBAN_IOEXP_P1_POWER);
         raw[KIBAN_KEY_VOL_UP] = !(in1 & KIBAN_IOEXP_P1_VOL_UP);
         raw[KIBAN_KEY_VOL_DOWN] = !(in1 & KIBAN_IOEXP_P1_VOL_DOWN);
-    } else {   // keep the previous raw state on an isolated read failure
+    } else {   // keep the previous raw state on an isolated read failure, or with no reading in a refresh
         raw[KIBAN_KEY_POWER] = prev[KIBAN_KEY_POWER];
         raw[KIBAN_KEY_VOL_UP] = prev[KIBAN_KEY_VOL_UP];
         raw[KIBAN_KEY_VOL_DOWN] = prev[KIBAN_KEY_VOL_DOWN];
