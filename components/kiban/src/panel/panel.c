@@ -62,6 +62,12 @@ static struct {
     TaskHandle_t coord;            // runs plus_engine_run on the core that is not the worker's
     SemaphoreHandle_t go, done;
     job_t job;
+    // The frame's conversion beside the power-up (conv_task): its request, whether one is out, its time.
+    TaskHandle_t conv;
+    SemaphoreHandle_t conv_go, conv_done;
+    struct { const uint8_t *fb; size_t stride; int x, y, w, h; kiban_panel_mode_t mode; } conv_rq;
+    bool conv_out;
+    uint32_t conv_us;
     bool check_failed;
     int worker_core;
 } s;
@@ -133,6 +139,7 @@ static void timing_add(kiban_panel_stats_t *o, const plus_engine_stats_t *st)
     o->ready_us_mean = s_acc.n ? u16((uint32_t)(s_acc.ready / s_acc.n)) : 0;
 }
 
+static bool conv_join(void);
 static void (*volatile s_on_scanned)(void);
 void kiban_panel_on_scanned(void (*fn)(void)) { s_on_scanned = fn; }
 
@@ -192,6 +199,18 @@ static esp_err_t run_one(const plus_wf_t *wf, uint16_t y0, uint16_t y1, uint16_t
                             .region_col1 = col1, .stall_phase = -1, .check = pg_check};
     plus_engine_stats_t st = {0};
     s.job = (job_t){.cfg = &ec, .st = &st, .err = ESP_FAIL};
+    // The target must be whole before its first phase is generated.
+    const int64_t tj = esp_timer_get_time();
+    const bool had_conv = s.conv_out;
+    if (!conv_join()) {
+        plus_pwr_down_report_t dn;
+        plus_pwr_down(&dn);
+        o->aborted = true;
+        return ESP_ERR_TIMEOUT;
+    }
+    if (had_conv)
+        ESP_LOGI(TAG, "run %s: frame converted in %lu us; the powered rails waited %lld us for it", wf->name,
+                 (unsigned long)s.conv_us, (long long)(esp_timer_get_time() - tj));
     int64_t t1 = esp_timer_get_time();
     xSemaphoreGive(s.go);
     // The engine always ends: a fixed number of slots on a hardware timer. The wait bound is a hang guard; the rail
@@ -280,6 +299,37 @@ static void fill_target(const uint8_t *fb, size_t stride, int x, int y, int w, i
     }
 }
 
+// The conversion runs on its own task while the submitting task reads the thermistor and powers the rails up (~48 ms
+// of waiting on the TPS). The scan starts only after conv_join(): both the power-up and the conversion are then done,
+// whichever ended first.
+static void conv_task(void *arg)
+{
+    (void)arg;
+    for (;;) {
+        xSemaphoreTake(s.conv_go, portMAX_DELAY);
+        const int64_t t0 = esp_timer_get_time();
+        fill_target(s.conv_rq.fb, s.conv_rq.stride, s.conv_rq.x, s.conv_rq.y, s.conv_rq.w, s.conv_rq.h,
+                    s.conv_rq.mode);
+        s.conv_us = (uint32_t)(esp_timer_get_time() - t0);
+        xSemaphoreGive(s.conv_done);
+    }
+}
+
+// Waits for a conversion that is out. False: it did not end within CONV_WAIT_MS (a loop over memory: only a stuck
+// system); the target is then still being written and the panel refuses every later submit until deinit + init.
+#define CONV_WAIT_MS 1000
+static bool conv_join(void)
+{
+    if (!s.conv_out) return true;
+    if (xSemaphoreTake(s.conv_done, pdMS_TO_TICKS(CONV_WAIT_MS)) != pdTRUE) {
+        ESP_LOGE(TAG, "the frame's conversion did not end within %d ms", CONV_WAIT_MS);
+        s.up = false;
+        return false;
+    }
+    s.conv_out = false;
+    return true;
+}
+
 static const plus_wf_t *wf_of(kiban_panel_mode_t m)
 {
     return m == KIBAN_PANEL_FAST ? &plus_wf_du : m == KIBAN_PANEL_GRAY ? &plus_wf_gl16 : &plus_wf_gc16;
@@ -308,8 +358,11 @@ esp_err_t kiban_panel_init(const kiban_panel_config_t *cfg)
     s.ts = heap_caps_calloc(MAX_SLOTS, sizeof *s.ts, MALLOC_CAP_SPIRAM);
     s.go = xSemaphoreCreateBinary();
     s.done = xSemaphoreCreateBinary();
+    s.conv_go = xSemaphoreCreateBinary();
+    s.conv_done = xSemaphoreCreateBinary();
     esp_err_t err = ESP_ERR_NO_MEM;
-    if (!s.glass || !s.target || !s.buf[0] || !s.buf[1] || !s.ts || !s.go || !s.done) goto fail;
+    if (!s.glass || !s.target || !s.buf[0] || !s.buf[1] || !s.ts || !s.go || !s.done || !s.conv_go || !s.conv_done)
+        goto fail;
 
     // plus_pwr_init() ran in kiban_board_init() (rails forced off, esp_restart() handler); not again here.
     if (!kiban_board_i2c()) { err = ESP_ERR_INVALID_STATE; goto fail; }
@@ -325,6 +378,12 @@ esp_err_t kiban_panel_init(const kiban_panel_config_t *cfg)
     // during a refresh, all the time otherwise).
     if (xTaskCreatePinnedToCore(coord_task, "plus_coord", 6144, NULL, configMAX_PRIORITIES - 1, &s.coord,
                                 1 - s.worker_core) != pdPASS) {
+        err = ESP_ERR_NO_MEM;
+        goto fail;
+    }
+
+    // The conversion's task: any core, below the coordinator and the worker (it never runs during a scan).
+    if (xTaskCreate(conv_task, "plus_conv", 3072, NULL, 5, &s.conv) != pdPASS) {
         err = ESP_ERR_NO_MEM;
         goto fail;
     }
@@ -348,10 +407,13 @@ fail:
 esp_err_t kiban_panel_deinit(void)
 {
     if (s.coord) { vTaskDelete(s.coord); s.coord = NULL; }
+    if (s.conv) { vTaskDelete(s.conv); s.conv = NULL; }
     plus_engine_deinit();
     plus_bus_deinit();
     if (s.go) vSemaphoreDelete(s.go);
     if (s.done) vSemaphoreDelete(s.done);
+    if (s.conv_go) vSemaphoreDelete(s.conv_go);
+    if (s.conv_done) vSemaphoreDelete(s.conv_done);
     heap_caps_free(s.glass);
     heap_caps_free(s.target);
     heap_caps_free(s.buf[0]);
@@ -425,12 +487,14 @@ esp_err_t kiban_panel_submit(const uint8_t *fb, size_t stride, kiban_rect_t r, k
 
     o.mode = mode;
     o.region = (kiban_rect_t){(int16_t)x0, (int16_t)y0, (int16_t)(x1 - x0), (int16_t)(y1 - y0)};
-    const int64_t tc = esp_timer_get_time();
-    fill_target(fb, stride, x0, y0, x1 - x0, y1 - y0, mode);
-    ESP_LOGI(TAG, "submit: frame converted in %lld us", (long long)(esp_timer_get_time() - tc));
+    s.conv_rq = (typeof(s.conv_rq)){fb, stride, x0, y0, x1 - x0, y1 - y0, mode};
+    s.conv_out = true;
+    xSemaphoreGive(s.conv_go);   // converted beside the power-up; run_one joins it before the scan
     // Native region: lines 683 - (x1 - 1) .. 683 - x0, bus bytes y0 / 4 .. y1 / 4.
     err = run_quiet(wf_of(mode), (uint16_t)(LINES - x1), (uint16_t)(LINES - x0), (uint16_t)(y0 / 4),
                   (uint16_t)(y1 / 4), timeout_ms, &o);
+    // A run that failed before its scan: the conversion is still joined (it writes the target; fb is the caller's).
+    if (!conv_join() && err == ESP_OK) err = ESP_ERR_TIMEOUT;
     if (err == ESP_OK) {
         uint8_t *shown = s.target;   // the target is on the glass now: the two images change places
         s.target = s.glass;
