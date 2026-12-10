@@ -374,6 +374,15 @@ manabu stays an E-Ink 4 build.
     on the E-Ink 4 (the Plus's cleanser read answers ESP-IDF 6.1.1's stale read state, which is not shown here; in
     6.0.3 a timed-out bus is reset and cleared by the next transaction, `i2c_master.c`, `s_i2c_transaction_start`).
     If it happens again the log line says which of NACK / time-out / stuck line it is.
+  - Seen again with the logging in (E-Ink 4, 2026-12-10, idle on USB with the battery full, a trial build that was
+    not kept): 5 runs in 15 min, each 2.02–2.05 s and 26–27 failed key polls, `ESP_ERR_INVALID_RESPONSE` after one
+    `I2C transaction timeout detected`, SCL read low at the first failure and 1 s into the run, high again at its end
+    (SDA high throughout); the charger's read failed in the same runs. The trial build differed from the released
+    one in the panel driver only: a GPIO interrupt on the panel's BUSY pin (the GPIO ISR service installed, a
+    falling-edge handler left enabled) and the controller powered off by a command of its own after each refresh.
+    The same unit on the build without those, idle the same way for 17 min right after: 0 failures `[measured]`.
+    So the trial build provoked it (which of its two differences is not known), and it is a held clock line with a
+    fixed 2 s release, not a NACK. Cause still open; no recovery step added.
 - USB drive mode on the Plus (2026-12-06): `kiban_usb` runs TinyUSB mass storage on the S31's high-speed OTG controller
   with its UTMI PHY (TinyUSB sets it up; esp_tinyusb 2.4.0 supports the S31), full- and high-speed configuration
   descriptors (MSC endpoints 64 / 512 B); the USB-C port is switched by GPIO36 through `kiban_board_usb_route_otg()`
