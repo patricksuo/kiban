@@ -115,6 +115,11 @@ bool kiban_panel_busy(void);
 // every 11.8 ms slot and in its power waits). The rest of a submit only computes: other I2C may run there.
 bool kiban_panel_bus_quiet(void);
 
+// fn (NULL: none) is called on the submitting task each time a run's last phase has been scanned: the image is on the
+// glass and only the power-down (~235 ms of waiting) remains. For work that would compete with a submit's conversion
+// and scan for memory and CPU, such as preparing the next frame. fn must not block, submit or use I2C.
+void kiban_panel_on_scanned(void (*fn)(void));
+
 // Statistics of the last submit.
 kiban_panel_stats_t kiban_panel_last_stats(void);
 

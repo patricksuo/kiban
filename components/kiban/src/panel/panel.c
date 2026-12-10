@@ -133,6 +133,9 @@ static void timing_add(kiban_panel_stats_t *o, const plus_engine_stats_t *st)
     o->ready_us_mean = s_acc.n ? u16((uint32_t)(s_acc.ready / s_acc.n)) : 0;
 }
 
+static void (*volatile s_on_scanned)(void);
+void kiban_panel_on_scanned(void (*fn)(void)) { s_on_scanned = fn; }
+
 // One refresh of native region (y0..y1 lines, col0..col1 bus bytes); glass and target are prepared by the caller.
 static esp_err_t run_one(const plus_wf_t *wf, uint16_t y0, uint16_t y1, uint16_t col0, uint16_t col1,
                          uint32_t timeout_ms, kiban_panel_stats_t *o)
@@ -195,6 +198,7 @@ static esp_err_t run_one(const plus_wf_t *wf, uint16_t y0, uint16_t y1, uint16_t
     // guard of plus_pwr_up (same timeout) has already powered the panel down by then.
     bool finished = xSemaphoreTake(s.done, pdMS_TO_TICKS(timeout_ms + 500)) == pdTRUE;
     int64_t t2 = esp_timer_get_time();
+    if (finished && s_on_scanned) s_on_scanned();
 
     plus_pwr_down_report_t down;
     esp_err_t derr = plus_pwr_down(&down);
@@ -250,23 +254,28 @@ static esp_err_t run_quiet(const plus_wf_t *wf, uint16_t y0, uint16_t y1, uint16
     return err;
 }
 
-// Native byte of portrait pixel (px, py): line 683 - px, pixel py; high nibble = even native pixel.
-static inline void put_native(uint8_t *img, int px, int py, uint8_t lvl)
-{
-    uint8_t *b = img + (size_t)(LINES - 1 - px) * IMG_LINE + (size_t)py / 2;
-    *b = (py & 1) ? (uint8_t)((*b & 0xF0) | lvl) : (uint8_t)((*b & 0x0F) | (lvl << 4));
-}
-
-// target = glass, then the region of fb converted (rotation, level map or threshold) over it.
+// target = glass, then the region of fb converted (rotation, level map or threshold) over it. y and h are multiples
+// of 4 (the region's alignment), so the region covers whole native bytes.
+//
+// Native byte of portrait pixels (px, py) and (px, py + 1), py even: line 683 - px, byte py / 2, the even pixel in the
+// high nibble. The frame is walked in strips of STRIP portrait columns: within a strip the reads run down two source
+// rows and the writes down STRIP native lines, a few sequential streams each, instead of one write per native line
+// for every source row (both images are in PSRAM, behind the cache).
+#define STRIP 128
 static void fill_target(const uint8_t *fb, size_t stride, int x, int y, int w, int h, kiban_panel_mode_t mode)
 {
-    memcpy(s.target, s.glass, IMG_BYTES);
-    for (int py = y; py < y + h; py++) {
-        const uint8_t *row = fb + (size_t)py * stride;
-        for (int px = x; px < x + w; px++) {
-            uint8_t ink = (row[px >> 1] >> ((px & 1) ? 0 : 4)) & 0x0F;
-            uint8_t lvl = mode == KIBAN_PANEL_FAST ? (ink >= s.mono ? 0 : WF_WHITE) : s.map[ink];
-            put_native(s.target, px, py, lvl);
+    if (w != W || h != H) memcpy(s.target, s.glass, IMG_BYTES);   // a whole frame overwrites every byte
+    uint8_t lut[16];
+    for (int i = 0; i < 16; i++) lut[i] = mode == KIBAN_PANEL_FAST ? (i >= s.mono ? 0 : WF_WHITE) : s.map[i];
+    for (int sx = x; sx < x + w; sx += STRIP) {
+        const int ex = sx + STRIP < x + w ? sx + STRIP : x + w;
+        for (int py = y; py < y + h; py += 2) {
+            const uint8_t *r0 = fb + (size_t)py * stride, *r1 = r0 + stride;
+            uint8_t *d = s.target + (size_t)(LINES - 1 - sx) * IMG_LINE + (size_t)py / 2;
+            for (int px = sx; px < ex; px++, d -= IMG_LINE) {
+                const int sh = (px & 1) ? 0 : 4;
+                *d = (uint8_t)(lut[(r0[px >> 1] >> sh) & 0x0F] << 4 | lut[(r1[px >> 1] >> sh) & 0x0F]);
+            }
         }
     }
 }
@@ -416,12 +425,16 @@ esp_err_t kiban_panel_submit(const uint8_t *fb, size_t stride, kiban_rect_t r, k
 
     o.mode = mode;
     o.region = (kiban_rect_t){(int16_t)x0, (int16_t)y0, (int16_t)(x1 - x0), (int16_t)(y1 - y0)};
+    const int64_t tc = esp_timer_get_time();
     fill_target(fb, stride, x0, y0, x1 - x0, y1 - y0, mode);
+    ESP_LOGI(TAG, "submit: frame converted in %lld us", (long long)(esp_timer_get_time() - tc));
     // Native region: lines 683 - (x1 - 1) .. 683 - x0, bus bytes y0 / 4 .. y1 / 4.
     err = run_quiet(wf_of(mode), (uint16_t)(LINES - x1), (uint16_t)(LINES - x0), (uint16_t)(y0 / 4),
                   (uint16_t)(y1 / 4), timeout_ms, &o);
     if (err == ESP_OK) {
-        memcpy(s.glass, s.target, IMG_BYTES);
+        uint8_t *shown = s.target;   // the target is on the glass now: the two images change places
+        s.target = s.glass;
+        s.glass = shown;
         s.glass_valid = true;
     }
 out:
