@@ -282,6 +282,13 @@ manabu stays an E-Ink 4 build.
   - The 0.5.0 version bump is not done yet.
 - `panel.h` (004 §5.1) is implemented in `src/panel/panel.c` with the S4–S9 refresh and S8 recovery. Two kiban
   tasks: the phase worker and a refresh coordinator on the other core (002 §2 exception).
+  - A submit's frame conversion (rotation and level map, 684 × 1216 px) runs on a third task, `plus_conv`, beside the
+    thermistor read and the power-up, and is joined before the scan: the scan starts when both the rails and the
+    target are ready, whichever came first. The frame is walked in strips of 128 portrait columns (both images are
+    in PSRAM); after a run the glass and target images change places. A whole frame converts in 37.6 ms and the
+    powered rails waited ~10 µs for it `[measured]` (bunko on the S31, 2026-12-10; 0 late in 24 refreshes).
+  - `kiban_panel_on_scanned()` calls the product when a run's last phase is on the glass, before the ~235 ms
+    power-down: bunko makes its next page there, which beside the conversion took both twice their time.
 - Checks:
   - Host tests 7/7. Builds: E-Ink 4 probe and bench (IDF 6.0.3), Plus probe and panel spike (IDF 6.1.1).
   - bunko for the E-Ink 4 builds against it with one change (`bk_ui/battery.c`: `kiban_board_battery_mah()`).
