@@ -26,13 +26,13 @@ static atomic_uint s_dropped;
 esp_err_t kiban_haptic_pulse(uint32_t ms)
 {
     if (ms > 1000) ms = 1000;
-    atomic_store(&s_cut, false);
     atomic_fetch_add(&s_on, 1);
     if (kiban_panel_busy()) {
         atomic_fetch_sub(&s_on, 1);
         atomic_fetch_add_explicit(&s_dropped, 1, memory_order_relaxed);
         return ESP_ERR_INVALID_STATE;
     }
+    atomic_store(&s_cut, false);   // only here: a dropped pulse must not undo a cut meant for one that runs
     esp_err_t err = kiban_ioexp_port_update(0, KIBAN_IOEXP_P0_MOTOR, KIBAN_IOEXP_P0_MOTOR);
     if (err == ESP_OK) {
         const int64_t end = esp_timer_get_time() + (int64_t)ms * 1000;

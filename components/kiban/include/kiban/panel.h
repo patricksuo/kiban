@@ -115,8 +115,9 @@ bool kiban_panel_busy(void);
 
 // True for the part of a submit in which the panel drives its rails and scans (it then reads the expander itself,
 // every 11.8 ms slot and in its power waits). The rest of a submit only computes: other I2C may run there.
-// kiban's public I2C calls (charger, gauge, RTC, IMU, expander, touch) wait for this to end before they transfer,
-// bounded at 3.5 s (design/005 §8; kiban_i2c_stats_t.quiet_waits): a product's call may block that long.
+// kiban's public I2C calls (charger, gauge, RTC, IMU, expander) wait for this to end before they transfer,
+// bounded at 3.5 s (design/005 §8; kiban_i2c_stats_t.quiet_waits): a product's call may block that long; a touch
+// read is refused instead (touch.h).
 bool kiban_panel_bus_quiet(void);
 
 // fn (NULL: none) is called on the submitting task each time a run's last phase has been scanned: the image is on the

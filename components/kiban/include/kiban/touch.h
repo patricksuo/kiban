@@ -39,7 +39,8 @@ kiban_cover_key_t kiban_touch_cover_key(uint16_t x, uint16_t y);
 // Requires kiban_board_init() (I2C bus up, touch reset released). Does not read a chip ID:
 // the CST816S may NACK while nothing touches it.
 esp_err_t kiban_touch_init(void);
-// One read of the report registers. ESP_ERR_INVALID_RESPONSE / timeout while idle is normal (NACK).
+// One read of the report registers. ESP_ERR_INVALID_RESPONSE / timeout while idle is normal (NACK). E-Ink 4 Plus:
+// ESP_ERR_NOT_FINISHED, nothing read, while kiban_panel_bus_quiet() (read again after it; kiban_touch_contacts()).
 esp_err_t kiban_touch_read(kiban_touch_point_t *out);
 // INT line level (E-Ink 4 GPIO1, Plus GPIO5; active low while a report is pending).
 bool kiban_touch_int_active(void);

@@ -165,6 +165,7 @@ void plus_engine_deinit(void)
     heap_caps_free(e.lut);
     e.worker = NULL;
     e.go = e.done = NULL;
+    e.worker_out = false;   // the worker is gone with its part: a new one starts clean
     e.lut = NULL;
 }
 

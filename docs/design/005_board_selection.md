@@ -355,12 +355,15 @@ manabu stays an E-Ink 4 build.
       slots, slot → ready max 11.0–11.08 ms of 11.77 ms, check max ≈ 0.62 ms (FAST, 25 °C);
       `kiban_keys_last_touch()` hands the touch report the key poll read to the product (one touch read per poll);
     - the window is binding in kiban, not a rule each product keeps: the public I2C calls (charger, gauge, RTC, IMU
-      through `kiban_i2c_rd` / `wr` / `wr_buf` / `wr16`; `kiban_ioexp_read16` / `write16` / `set`;
-      `kiban_touch_read`) wait for its end first, before any kiban lock, bounded at 3.5 s (`kiban_i2c_quiet_wait`;
+      through `kiban_i2c_rd` / `wr` / `wr_buf` / `wr16`; `kiban_ioexp_read16` / `write16` / `set`) wait for its
+      end first, before any kiban lock, bounded at 3.5 s, then transfer anyway (`kiban_i2c_quiet_wait`;
       counted in `kiban_i2c_stats_t.quiet_waits`, `quiet_wait_max_ms`, `quiet_overruns`). Not in `kiban_i2c_xfer`:
       a caller holding the expander's lock would stall the panel, which takes that lock in its window. The panel's
-      own paths (`plus_power.c`, its rail guard, the shutdown handler) and the internal `ioexp_port.h` calls do not
-      wait. A wait blocks its caller up to ≈ 2.9 s `[inference: the longest window]`;
+      own paths (`plus_power.c`, its rail guard, the shutdown handler, `kiban_power_prepare`'s forced rails-off),
+      board init and the internal `ioexp_port.h` calls do not wait. A wait blocks its caller up to ≈ 2.9 s
+      `[inference: the longest window]`. `kiban_touch_read` does not wait but returns `ESP_ERR_NOT_FINISHED` in the
+      window (the key poll reads touch every 15 ms and would stall); a window opening between its check and its
+      transfer still gets that one read;
     - the motor (P03) shares output port 0: `kiban_haptic_pulse` drops a pulse asked for while `kiban_panel_busy()`
       (`ESP_ERR_INVALID_STATE`, `kiban_haptic_dropped()`), and a submit that starts during a pulse waits for its off
       write before its window, up to 150 ms (a 120 ms deny pulse fits), then cuts the pulse short

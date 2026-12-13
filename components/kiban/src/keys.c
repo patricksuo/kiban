@@ -56,7 +56,14 @@ static void sample(bool raw[KIBAN_KEY_COUNT])
     }
     if (s_cfg.cover_keys) {
         kiban_touch_point_t p;
-        s_touch_ok = kiban_touch_read(&p) == ESP_OK;
+        const esp_err_t te = kiban_touch_read(&p);
+        if (te == ESP_ERR_NOT_FINISHED) {   // the panel's window opened after the check above: as in it
+            raw[KIBAN_KEY_COVER_LEFT] = prev[KIBAN_KEY_COVER_LEFT];
+            raw[KIBAN_KEY_COVER_MIDDLE] = prev[KIBAN_KEY_COVER_MIDDLE];
+            raw[KIBAN_KEY_COVER_RIGHT] = prev[KIBAN_KEY_COVER_RIGHT];
+            return;
+        }
+        s_touch_ok = te == ESP_OK;
         s_touch = s_touch_ok ? p : (kiban_touch_point_t){0};
         if (s_touch_ok && p.fingers) {   // NACK while untouched = no key
             switch (kiban_touch_cover_key(p.x, p.y)) {

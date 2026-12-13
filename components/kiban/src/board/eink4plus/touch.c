@@ -11,6 +11,7 @@
 #include "esp_check.h"
 #include "esp_timer.h"
 #include "i2c_dev.h"
+#include "kiban/panel.h"
 #include "kiban/board.h"
 #include "pins.h"
 
@@ -65,7 +66,10 @@ esp_err_t kiban_touch_init(void)
 esp_err_t kiban_touch_read(kiban_touch_point_t *out)
 {
     ESP_RETURN_ON_FALSE(s_dev && out, ESP_ERR_INVALID_STATE, TAG, "not initialised");
-    kiban_i2c_quiet_wait();   // the products' read: not in the panel's window (design/005 §8)
+    // Not in the panel's quiet window (design/005 §8), and no wait for its end either: the key poll reads touch every
+    // 15 ms and would stall for the whole refresh. A window that opens right after this check still gets this one
+    // transfer.
+    if (kiban_panel_bus_quiet()) return ESP_ERR_NOT_FINISHED;
     const uint8_t reg = REG_GESTURE;
     uint8_t b[6];
     esp_err_t err = kiban_i2c_xfer(s_dev, &reg, 1, b, sizeof b, XFER_TIMEOUT_MS);
