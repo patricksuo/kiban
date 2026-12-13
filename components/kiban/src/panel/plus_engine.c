@@ -26,6 +26,11 @@ static struct {
     volatile unsigned job_phase;
     uint8_t *job_out;
     const plus_engine_cfg_t *cfg;
+    // The run's configuration, kept here rather than on the coordinator's stack: a worker that was late for a run
+    // (generate() gave up on it) still reads it after the run returned. worker_out: a part was given to the worker
+    // and its done not taken yet; the next run takes that done first (bunko design/028 §9 R5).
+    plus_engine_cfg_t run_cfg;
+    bool worker_out;
     size_t split;
     volatile uint32_t w_gen_us, w_sync_us;
     volatile esp_err_t w_sync_err;
@@ -111,12 +116,14 @@ static bool generate(const plus_engine_cfg_t *c, unsigned k)
     int64_t t1 = esp_timer_get_time();
     e.job_phase = k;
     e.job_out = c->phase_buf[k & 1];
+    e.worker_out = true;
     xSemaphoreGive(e.go);
     gen_lines(c, e.job_out, 0, e.split);
     int64_t t2 = esp_timer_get_time();
     esp_err_t sync_err = esp_cache_msync(e.job_out, e.split * (size_t)c->line_bytes, ESP_CACHE_MSYNC_FLAG_DIR_C2M);
     int64_t t3 = esp_timer_get_time();
-    if (xSemaphoreTake(e.done, pdMS_TO_TICKS(WAIT_MS)) != pdTRUE) return false;
+    if (xSemaphoreTake(e.done, pdMS_TO_TICKS(WAIT_MS)) != pdTRUE) return false;   // still out: the next run waits
+    e.worker_out = false;
     int64_t t4 = esp_timer_get_time();
     if (sync_err != ESP_OK || e.w_sync_err != ESP_OK) {   // never scan a buffer that may not have reached PSRAM
         st->msync_errors++;
@@ -164,7 +171,13 @@ void plus_engine_deinit(void)
 esp_err_t plus_engine_run(const plus_engine_cfg_t *cfg_in, plus_engine_stats_t *st)
 {
     memset(st, 0, sizeof *st);
-    plus_engine_cfg_t cfg = *cfg_in;
+    // A worker late from the previous run: its part must end before this run hands it another one or reuses run_cfg
+    if (e.worker_out) {
+        if (xSemaphoreTake(e.done, pdMS_TO_TICKS(WAIT_MS)) != pdTRUE) return st->err = ESP_ERR_TIMEOUT;
+        e.worker_out = false;
+    }
+    e.run_cfg = *cfg_in;
+    plus_engine_cfg_t cfg = e.run_cfg;   // normalised below, then stored again for the worker
     if (cfg.period_us < PLUS_ENGINE_MIN_PERIOD_US) cfg.period_us = PLUS_ENGINE_MIN_PERIOD_US;
     if (!cfg.phases || !cfg.wf) return ESP_ERR_INVALID_ARG;
     if (cfg.region_y1 == 0) {
@@ -183,7 +196,8 @@ esp_err_t plus_engine_run(const plus_engine_cfg_t *cfg_in, plus_engine_stats_t *
     // makes line * 304 a multiple of 64.
     e.split = ((size_t)cfg.lines / 2 + 3) & ~(size_t)3;
     st->split_line = e.split;
-    e.cfg = &cfg;
+    e.run_cfg = cfg;
+    e.cfg = &e.run_cfg;
     e.st = st;
     e.coord = xTaskGetCurrentTaskHandle();
     e.ready_phase = -1;
@@ -229,7 +243,7 @@ esp_err_t plus_engine_run(const plus_engine_cfg_t *cfg_in, plus_engine_stats_t *
     // Let a frame in flight end (bounded).
     int64_t t0 = esp_timer_get_time();
     while (plus_bus_busy() && esp_timer_get_time() - t0 < 50000) vTaskDelay(1);
-    e.cfg = NULL;
+    // e.cfg stays on run_cfg: a worker still out reads it (worker_out)
     st->err = err;
     return err;
 }
