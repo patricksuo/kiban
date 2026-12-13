@@ -16,3 +16,5 @@ esp_err_t kiban_haptic_pulse(uint32_t ms)
     gpio_set_level(KIBAN_PIN_MOTOR, 0);
     return ESP_OK;
 }
+
+uint32_t kiban_haptic_dropped(void) { return 0; }   // a GPIO: never in the panel's way

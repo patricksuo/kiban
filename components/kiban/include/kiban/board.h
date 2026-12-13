@@ -66,6 +66,9 @@ typedef struct {
     uint8_t last_addr;
     uint8_t last_sda, last_scl; // the bus lines' levels read right after it (1 = idle high)
     uint32_t lock_timeouts;    // callers that gave up waiting for the bus lock (ESP_ERR_TIMEOUT, not in failures)
+    uint32_t quiet_waits;      // Plus: public calls that waited for the panel's quiet window to end (panel.h)
+    uint32_t quiet_wait_max_ms;
+    uint32_t quiet_overruns;   // of them, waits that gave up after 3.5 s and transferred anyway
 } kiban_i2c_stats_t;
 void kiban_board_i2c_stats(kiban_i2c_stats_t *out);
 // True when kiban's charge policy is in force. Always false on the Plus (charger read-only, design/005 §4.3).

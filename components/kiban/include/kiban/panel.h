@@ -76,6 +76,7 @@ typedef struct {
     uint16_t sync_us_max[2];
     uint16_t lut_us_max, check_us_max;
     uint16_t flash_wait_ms;     // waited for an internal-flash write to end before the runs (flash_guard.h)
+    uint16_t haptic_wait_ms;    // waited for a motor pulse to end before the runs (haptic.h)
 } kiban_panel_stats_t;
 
 // Requires kiban_board_init(). Allocates everything the driver uses, once (PSRAM about 1.25 MB, internal about
@@ -107,13 +108,15 @@ esp_err_t kiban_panel_set_mono_threshold(uint8_t level);
 esp_err_t kiban_panel_submit(const uint8_t *fb, size_t stride, kiban_rect_t region, kiban_panel_mode_t mode,
                              uint32_t timeout_ms);
 
-// True while kiban_panel_submit() runs (any task may ask). Products keep other I2C traffic off the bus meanwhile
-// (design/005 §8: a quiet window; the panel checks PWR_GOOD over I2C every 11.8 ms phase). kiban_keys_poll() may
-// still be called: it then takes POWER and the volume keys from the panel's own read and makes no transfer.
+// True while kiban_panel_submit() runs (any task may ask). A motor pulse asked for meanwhile is dropped (haptic.h).
+// kiban_keys_poll() may still be called: in the quiet window it takes POWER and the volume keys from the panel's own
+// read and makes no transfer.
 bool kiban_panel_busy(void);
 
 // True for the part of a submit in which the panel drives its rails and scans (it then reads the expander itself,
 // every 11.8 ms slot and in its power waits). The rest of a submit only computes: other I2C may run there.
+// kiban's public I2C calls (charger, gauge, RTC, IMU, expander, touch) wait for this to end before they transfer,
+// bounded at 3.5 s (design/005 §8; kiban_i2c_stats_t.quiet_waits): a product's call may block that long.
 bool kiban_panel_bus_quiet(void);
 
 // fn (NULL: none) is called on the submitting task each time a run's last phase has been scanned: the image is on the

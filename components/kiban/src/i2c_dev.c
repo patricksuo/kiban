@@ -35,6 +35,30 @@ static kiban_i2c_stats_t s_st;         // written under s_bus_lock
 static int64_t s_run_t0, s_run_log;    // the current failure run's start and its last log line (us)
 
 static atomic_uint s_lock_timeouts;   // callers that gave up waiting for the bus lock (outside it: atomic)
+static atomic_uint s_quiet_waits, s_quiet_wait_max_ms, s_quiet_overruns;
+
+#if CONFIG_KIBAN_BOARD_EINK4PLUS
+#include "kiban/panel.h"
+#define QUIET_WAIT_MAX_MS 3500   // a refresh's window is ≤ ≈ 2.9 s (a recovery's three runs have gaps between them)
+
+void kiban_i2c_quiet_wait(void)
+{
+    if (!kiban_panel_bus_quiet()) return;
+    const int64_t t0 = esp_timer_get_time();
+    while (kiban_panel_bus_quiet() && esp_timer_get_time() - t0 < (int64_t)QUIET_WAIT_MAX_MS * 1000)
+        vTaskDelay(pdMS_TO_TICKS(2) ? pdMS_TO_TICKS(2) : 1);
+    const uint32_t ms = (uint32_t)((esp_timer_get_time() - t0 + 999) / 1000);
+    atomic_fetch_add_explicit(&s_quiet_waits, 1, memory_order_relaxed);
+    uint32_t prev = atomic_load_explicit(&s_quiet_wait_max_ms, memory_order_relaxed);
+    while (ms > prev && !atomic_compare_exchange_weak(&s_quiet_wait_max_ms, &prev, ms)) {}
+    if (kiban_panel_bus_quiet()) {   // a window that does not end: the transfer goes on rather than wait for ever
+        atomic_fetch_add_explicit(&s_quiet_overruns, 1, memory_order_relaxed);
+        ESP_LOGW(TAG, "the panel's quiet window lasted over %d ms: transfer anyway", QUIET_WAIT_MAX_MS);
+    }
+}
+#else
+void kiban_i2c_quiet_wait(void) {}   // the E-Ink 4's panel is on SPI
+#endif
 
 static struct { uint8_t addr; i2c_master_dev_handle_t h; } s_known[4];   // handles made elsewhere, for the log
 
@@ -168,6 +192,9 @@ void kiban_board_i2c_stats(kiban_i2c_stats_t *out)
     *out = s_st;   // a snapshot without the bus lock: counters for a console, not for decisions
     out->cleansed = s_cleansed;
     out->lock_timeouts = atomic_load_explicit(&s_lock_timeouts, memory_order_relaxed);
+    out->quiet_waits = atomic_load_explicit(&s_quiet_waits, memory_order_relaxed);
+    out->quiet_wait_max_ms = atomic_load_explicit(&s_quiet_wait_max_ms, memory_order_relaxed);
+    out->quiet_overruns = atomic_load_explicit(&s_quiet_overruns, memory_order_relaxed);
 }
 
 void kiban_i2c_counts(uint32_t *failures, uint32_t *cleansed)
@@ -178,6 +205,7 @@ void kiban_i2c_counts(uint32_t *failures, uint32_t *cleansed)
 
 esp_err_t kiban_i2c_rd(uint8_t addr, uint8_t reg, uint8_t *buf, size_t n)
 {
+    kiban_i2c_quiet_wait();
     i2c_master_dev_handle_t h = dev_for(addr);
     ESP_RETURN_ON_FALSE(h, ESP_ERR_INVALID_STATE, TAG, "no device 0x%02x", addr);
     return kiban_i2c_xfer(h, &reg, 1, buf, n, KIBAN_I2C_XFER_TIMEOUT_MS);
@@ -185,6 +213,7 @@ esp_err_t kiban_i2c_rd(uint8_t addr, uint8_t reg, uint8_t *buf, size_t n)
 
 esp_err_t kiban_i2c_wr(uint8_t addr, uint8_t reg, uint8_t val)
 {
+    kiban_i2c_quiet_wait();
     i2c_master_dev_handle_t h = dev_for(addr);
     ESP_RETURN_ON_FALSE(h, ESP_ERR_INVALID_STATE, TAG, "no device 0x%02x", addr);
     const uint8_t b[2] = {reg, val};
@@ -193,6 +222,7 @@ esp_err_t kiban_i2c_wr(uint8_t addr, uint8_t reg, uint8_t val)
 
 esp_err_t kiban_i2c_wr16(uint8_t addr, uint8_t reg, uint16_t val)
 {
+    kiban_i2c_quiet_wait();
     i2c_master_dev_handle_t h = dev_for(addr);
     ESP_RETURN_ON_FALSE(h, ESP_ERR_INVALID_STATE, TAG, "no device 0x%02x", addr);
     const uint8_t b[3] = {reg, (uint8_t)val, (uint8_t)(val >> 8)};
@@ -202,6 +232,7 @@ esp_err_t kiban_i2c_wr16(uint8_t addr, uint8_t reg, uint16_t val)
 esp_err_t kiban_i2c_wr_buf(uint8_t addr, uint8_t reg, const uint8_t *data, size_t n)
 {
     ESP_RETURN_ON_FALSE(n <= 15, ESP_ERR_INVALID_ARG, TAG, "too long");
+    kiban_i2c_quiet_wait();
     i2c_master_dev_handle_t h = dev_for(addr);
     ESP_RETURN_ON_FALSE(h, ESP_ERR_INVALID_STATE, TAG, "no device 0x%02x", addr);
     uint8_t b[16];

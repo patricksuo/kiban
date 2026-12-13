@@ -23,6 +23,7 @@
 
 #include "plus_bus.h"
 #include "plus_engine.h"
+#include "plus_haptic.h"
 #include "plus_pins.h"
 #include "plus_power.h"
 #include "flash_guard_internal.h"
@@ -37,6 +38,7 @@ static const char *TAG = "kiban.panel";
 #define IMG_LINE (H / 2)           // 4 bpp bytes per native line
 #define IMG_BYTES ((size_t)LINES * IMG_LINE)
 #define FRAME_BYTES ((size_t)LINES * LINE_BYTES)
+#define HAPTIC_WAIT_MS 150          // a deny pulse (120 ms) and margin; a longer pulse is cut short
 #define WF_WHITE 15                // waveform level of paper
 #define DEFAULT_TIMEOUT_MS 3000
 #define MAX_SLOTS 128              // > 60 push phases + 1
@@ -268,6 +270,9 @@ static esp_err_t run_one(const plus_wf_t *wf, uint16_t y0, uint16_t y1, uint16_t
 static esp_err_t run_quiet(const plus_wf_t *wf, uint16_t y0, uint16_t y1, uint16_t col0, uint16_t col1,
                            uint32_t timeout_ms, kiban_panel_stats_t *o)
 {
+    // The motor shares output port 0 and the bus: a pulse that started before the submit ends first (plus_haptic.h)
+    const uint32_t hw = plus_haptic_settle(HAPTIC_WAIT_MS);
+    o->haptic_wait_ms = (uint16_t)(o->haptic_wait_ms + (hw > 0xFFFF ? 0xFFFF : hw));
     // No internal-flash operation during the run (flash_guard.h): at most one writer's chunk to wait for here.
     const int64_t w0 = esp_timer_get_time();
     kiban_flash_guard_take();

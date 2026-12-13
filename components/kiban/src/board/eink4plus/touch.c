@@ -65,6 +65,7 @@ esp_err_t kiban_touch_init(void)
 esp_err_t kiban_touch_read(kiban_touch_point_t *out)
 {
     ESP_RETURN_ON_FALSE(s_dev && out, ESP_ERR_INVALID_STATE, TAG, "not initialised");
+    kiban_i2c_quiet_wait();   // the products' read: not in the panel's window (design/005 §8)
     const uint8_t reg = REG_GESTURE;
     uint8_t b[6];
     esp_err_t err = kiban_i2c_xfer(s_dev, &reg, 1, b, sizeof b, XFER_TIMEOUT_MS);

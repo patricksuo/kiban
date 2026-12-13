@@ -36,6 +36,7 @@ static bool s_shadow_ok[2][2];
 esp_err_t kiban_ioexp_read16(uint8_t reg, uint16_t *out)
 {
     ESP_RETURN_ON_FALSE(s_dev && out, ESP_ERR_INVALID_STATE, TAG, "not initialised");
+    kiban_i2c_quiet_wait();   // public: the products' reads (the panel uses kiban_ioexp_read_regs)
     uint8_t buf[2];
     ESP_RETURN_ON_ERROR(kiban_i2c_xfer(s_dev, &reg, 1, buf, 2, XFER_TIMEOUT_MS), TAG, "read 0x%02x", reg);
     *out = (uint16_t)buf[0] | ((uint16_t)buf[1] << 8);
@@ -46,6 +47,7 @@ esp_err_t kiban_ioexp_write16(uint8_t reg, uint16_t value)
 {
     ESP_RETURN_ON_FALSE(s_dev, ESP_ERR_INVALID_STATE, TAG, "not initialised");
     ESP_RETURN_ON_FALSE(WRITE16_ALLOWED, ESP_ERR_NOT_SUPPORTED, TAG, "16-bit writes refused on this board");
+    kiban_i2c_quiet_wait();
     const uint8_t buf[3] = {reg, (uint8_t)value, (uint8_t)(value >> 8)};
     return kiban_i2c_xfer(s_dev, buf, sizeof buf, NULL, 0, XFER_TIMEOUT_MS);
 }
@@ -56,6 +58,7 @@ esp_err_t kiban_ioexp_set(uint8_t pin, bool high)
     ESP_RETURN_ON_FALSE(s_lock, ESP_ERR_INVALID_STATE, TAG, "not initialised");
 #if !WRITE16_ALLOWED
     ESP_RETURN_ON_FALSE(pin < 8, ESP_ERR_NOT_SUPPORTED, TAG, "port 1 is not written on this board");
+    kiban_i2c_quiet_wait();   // before the expander's lock, which the panel takes in its window
     return kiban_ioexp_port_update(0, (uint8_t)(1u << pin), high ? (uint8_t)(1u << pin) : 0);
 #else
     xSemaphoreTake(s_lock, portMAX_DELAY);

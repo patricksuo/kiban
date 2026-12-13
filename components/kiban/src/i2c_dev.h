@@ -21,7 +21,17 @@
 //   corrupted TCA9555 read-modify-writes (P05 cleared) and stacks (two panics). The cleanser's completion clears it.
 // w/wn: bytes to write (wn > 0); r/rn: bytes to read after a repeated start (rn = 0: write only, rn <= KIBAN_I2C_RX_MAX).
 esp_err_t kiban_i2c_xfer(i2c_master_dev_handle_t h, const uint8_t *w, size_t wn, uint8_t *r, size_t rn, int timeout_ms);
-void kiban_i2c_counts(uint32_t *failures, uint32_t *cleansed);   // failed transfers / cleansers that succeeded
+void kiban_i2c_counts(uint32_t *failures, uint32_t *cleansed);
+
+// The quiet window made binding (design/005 §8): kiban's public I2C entry points call this first, before any kiban
+// lock, and wait while kiban_panel_bus_quiet() (bounded, 3.5 s; counted in kiban_i2c_stats_t). The panel's own paths
+// (plus_power.c, the rail guard, the shutdown handler) and ioexp_port.h's internal calls do not: they must not wait
+// for the window they are part of. Not inside kiban_i2c_xfer: a caller holding the expander's lock would stall the
+// panel, which needs that lock in its window. The E-Ink 4: nothing (its panel is on SPI).
+void kiban_i2c_quiet_wait(void);
+
+// kiban_i2c_rd / wr / wr_buf / wr16 wait for the quiet window (above); the device modules that use them (charger,
+// gauge, RTC, IMU) are the products' I2C, never the panel's.   // failed transfers / cleansers that succeeded
 // A handle made outside dev_for (the expander's), so a failure's log line and kiban_board_i2c_stats name its address.
 void kiban_i2c_know(i2c_master_dev_handle_t h, uint8_t addr);
 
