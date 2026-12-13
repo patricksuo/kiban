@@ -50,6 +50,7 @@ esp_err_t kiban_touch_init(void)
             .scl_speed_hz = kiban_board_i2c_hz(),
         };
         ESP_RETURN_ON_ERROR(i2c_master_bus_add_device(bus, &cfg, &s_dev), TAG, "add device");
+        kiban_i2c_know(s_dev, KIBAN_TOUCH_ADDR);   // its failures logged with its address
     }
     const gpio_config_t intr = {.pin_bit_mask = 1ULL << KIBAN_PIN_TOUCH_INT, .mode = GPIO_MODE_INPUT,
                                 .pull_up_en = GPIO_PULLUP_ENABLE, .intr_type = GPIO_INTR_NEGEDGE};

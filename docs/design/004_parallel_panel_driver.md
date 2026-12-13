@@ -378,7 +378,8 @@ sleeps; `plus_pwr_down` waits for it to stop answering (bound 1 s) and reports t
 - **Every wait is bounded and every failure returns `esp_err_t`.** No retries, `abort()` or `esp_restart()` inside
   kiban (the vendor retries power-up 3 times then restarts, `:1001-1013`); the product decides.
 - Any failure from step 5 on runs the full power-down. Power-down always runs every step even if one fails, and
-  takes the shared I²C lock with a bounded wait; other I²C users hold it ≤ 50 ms per transfer (002 §3).
+  takes the shared I²C lock with a bounded wait; another user holds it for one transfer (≤ 50 ms), and on the Plus
+  up to ≈ 152 ms after a failed one (2 ms + two cleanser reads, 005 §8).
 - **Two-level off.** A rail guard timer is armed at PWRUP: if the refresh has not powered down within its expected
   time + 1 s, the timer drops XOE (GPIO, immediate) and schedules the I²C power-down.
 - Tested in S2 `[measured]`: injected I²C failures at steps 3, 5, 6, 7 and 8, a PG deadline of 0, and a rail guard

@@ -2,8 +2,8 @@
 // E0470A14-AF glass driven by kiban over the parallel bus with the TPS65185 (design/004). The E-Ink 4 keeps
 // kiban/epd.h until a third board comes (design/004 §5.0).
 //
-// Not thread-safe: one owner task calls every function. kiban_panel_init() creates one worker task on the other
-// core and a refresh coordinator on the other (design/004 Q1, 002 §2 exception).
+// Not thread-safe: one owner task calls every function. kiban_panel_init() creates a phase worker and a refresh
+// coordinator, one on each core, and the frame conversion's task (design/004 Q1, 002 §2 exception).
 #pragma once
 
 #if defined(ESP_PLATFORM)

@@ -280,13 +280,17 @@ manabu stays an E-Ink 4 build.
   - Only the capacity moved out of `battery_soc`; its OCV curve and sleep draw are still the E-Ink 4's.
   - Plus light sleep with `power_key` wakes on the expander INT (GPIO2), `[to-verify]` (§7).
   - The 0.5.0 version bump is not done yet.
-- `panel.h` (004 §5.1) is implemented in `src/panel/panel.c` with the S4–S9 refresh and S8 recovery. Two kiban
-  tasks: the phase worker and a refresh coordinator on the other core (002 §2 exception).
+- `panel.h` (004 §5.1) is implemented in `src/panel/panel.c` with the S4–S9 refresh and S8 recovery. Three kiban
+  tasks: the phase worker, a refresh coordinator on the other core, and the frame conversion (002 §2 exception).
   - A submit's frame conversion (rotation and level map, 684 × 1216 px) runs on a third task, `plus_conv`, beside the
     thermistor read and the power-up, and is joined before the scan: the scan starts when both the rails and the
     target are ready, whichever came first. The frame is walked in strips of 128 portrait columns (both images are
     in PSRAM); after a run the glass and target images change places. A whole frame converts in 37.6 ms and the
     powered rails waited ~10 µs for it `[measured]` (bunko on the S31, 2026-12-10; 0 late in 24 refreshes).
+  - A conversion not joined within 1 s fails its submit (`ESP_ERR_TIMEOUT`) but leaves the panel up: it is a bounded
+    loop, so late, not stuck, and the next submit joins it before it touches the target. Seen once, in an install
+    whose flash writes ran beside the refresh, before the flash guard (bunko 028 §4.5): the panel used to refuse
+    every later submit until deinit + init, and the screen stayed as it was until the restart.
   - `kiban_panel_on_scanned()` calls the product when a run's last phase is on the glass, before the ~235 ms
     power-down: bunko makes its next page there, which beside the conversion took both twice their time.
 - Checks:
@@ -361,7 +365,10 @@ manabu stays an E-Ink 4 build.
   `esp_err`, the device address, the lengths and the SDA / SCL levels read right after it, at the start of a run of
   failures and at most once a second during it, and logs the end of a run of two or more;
   `kiban_board_i2c_stats()` returns the counters (failures, timeouts, the current and the longest run with their
-  durations, the last error). The E-Ink 4's touch reads stay outside this path (they NACK while the controller
+  durations, the last error, and the callers that gave up waiting for the bus lock). The lock's wait outlasts its
+  longest hold: the caller's time-out + 100 ms on the E-Ink 4; + 150 ms on the Plus, whose failure path holds the
+  bus for up to 2 ms + two 50 ms cleanser reads after the failed transfer. The TPS65185 and the Plus touch handles
+  are known to the log (their failures name their address). The E-Ink 4's touch reads stay outside this path (they NACK while the controller
   idles, and use `i2c_master_transmit_receive` directly with a stack buffer).
   - Why: on the E-Ink 4 (ESP-IDF 6.0.3, bunko's heap-tracing build, Wi-Fi joined, a book open, 2026-12-06) one
     expander read ended with `I2C transaction timeout detected` (the hardware time-out event, not the 50 ms software

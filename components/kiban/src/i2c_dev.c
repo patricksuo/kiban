@@ -1,5 +1,6 @@
 #include "i2c_dev.h"
 
+#include <stdatomic.h>
 #include <string.h>
 
 #include "driver/gpio.h"
@@ -17,6 +18,11 @@
 static const char *TAG = "kiban.i2c";
 #define MAX_DEVS 8
 #define CLEANSER_ADDR 0x20   // TCA9555, on both boards
+#if CONFIG_KIBAN_BOARD_EINK4PLUS
+#define LOCK_SLACK_MS (2 * KIBAN_I2C_XFER_TIMEOUT_MS + 50)
+#else
+#define LOCK_SLACK_MS 100
+#endif
 #define CLEANSER_REG 0x00    // input port 0
 
 static struct { uint8_t addr; i2c_master_dev_handle_t h; } s_devs[MAX_DEVS];
@@ -27,6 +33,8 @@ static uint8_t s_rx[KIBAN_I2C_RX_MAX]; // bounce buffer, internal RAM, used unde
 static uint32_t s_failures, s_cleansed;
 static kiban_i2c_stats_t s_st;         // written under s_bus_lock
 static int64_t s_run_t0, s_run_log;    // the current failure run's start and its last log line (us)
+
+static atomic_uint s_lock_timeouts;   // callers that gave up waiting for the bus lock (outside it: atomic)
 
 static struct { uint8_t addr; i2c_master_dev_handle_t h; } s_known[4];   // handles made elsewhere, for the log
 
@@ -97,7 +105,13 @@ esp_err_t kiban_i2c_xfer(i2c_master_dev_handle_t h, const uint8_t *w, size_t wn,
     i2c_master_dev_handle_t cl = dev_for(CLEANSER_ADDR);   // before the bus lock: dev_for takes its own lock
 #endif
     lazy_mutex(&s_bus_lock);
-    if (xSemaphoreTake(s_bus_lock, pdMS_TO_TICKS(timeout_ms + 100)) != pdTRUE) return ESP_ERR_TIMEOUT;
+    // The wait outlasts the longest hold: another caller's transfer (≤ its own time-out, 50 ms for kiban's) and, on
+    // the Plus, its failure path (2 ms + two cleanser reads of KIBAN_I2C_XFER_TIMEOUT_MS each).
+    if (xSemaphoreTake(s_bus_lock, pdMS_TO_TICKS(timeout_ms + LOCK_SLACK_MS)) != pdTRUE) {
+        atomic_fetch_add_explicit(&s_lock_timeouts, 1, memory_order_relaxed);
+        ESP_LOGW(TAG, "bus lock not free within %d ms", timeout_ms + LOCK_SLACK_MS);
+        return ESP_ERR_TIMEOUT;
+    }
     esp_err_t err = rn ? i2c_master_transmit_receive(h, w, wn, s_rx, rn, timeout_ms)
                        : i2c_master_transmit(h, w, wn, timeout_ms);
     if (err == ESP_OK) {
@@ -112,9 +126,10 @@ esp_err_t kiban_i2c_xfer(i2c_master_dev_handle_t h, const uint8_t *w, size_t wn,
         vTaskDelay(pdMS_TO_TICKS(2));
         if (cl && h != cl) {
             const uint8_t reg = CLEANSER_REG;
-            uint8_t v;
+            // into s_rx (internal RAM, ours under the lock): with CONFIG_I2C_ISR_IRAM_SAFE the driver refuses a read
+            // buffer on a caller's stack in PSRAM
             for (int i = 0; i < 2; i++)
-                if (i2c_master_transmit_receive(cl, &reg, 1, &v, 1, KIBAN_I2C_XFER_TIMEOUT_MS) == ESP_OK) {
+                if (i2c_master_transmit_receive(cl, &reg, 1, s_rx, 1, KIBAN_I2C_XFER_TIMEOUT_MS) == ESP_OK) {
                     s_cleansed++;
                     break;
                 }
@@ -152,6 +167,7 @@ void kiban_board_i2c_stats(kiban_i2c_stats_t *out)
     if (!out) return;
     *out = s_st;   // a snapshot without the bus lock: counters for a console, not for decisions
     out->cleansed = s_cleansed;
+    out->lock_timeouts = atomic_load_explicit(&s_lock_timeouts, memory_order_relaxed);
 }
 
 void kiban_i2c_counts(uint32_t *failures, uint32_t *cleansed)

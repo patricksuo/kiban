@@ -65,6 +65,7 @@ typedef struct {
     esp_err_t last_err;        // the last failure: its error, the device (0xFF: a handle kiban_i2c does not know)
     uint8_t last_addr;
     uint8_t last_sda, last_scl; // the bus lines' levels read right after it (1 = idle high)
+    uint32_t lock_timeouts;    // callers that gave up waiting for the bus lock (ESP_ERR_TIMEOUT, not in failures)
 } kiban_i2c_stats_t;
 void kiban_board_i2c_stats(kiban_i2c_stats_t *out);
 // True when kiban's charge policy is in force. Always false on the Plus (charger read-only, design/005 §4.3).

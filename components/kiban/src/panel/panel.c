@@ -322,15 +322,16 @@ static void conv_task(void *arg)
     }
 }
 
-// Waits for a conversion that is out. False: it did not end within CONV_WAIT_MS (a loop over memory: only a stuck
-// system); the target is then still being written and the panel refuses every later submit until deinit + init.
+// Waits for a conversion that is out. False: it did not end within CONV_WAIT_MS. It is a bounded loop over memory,
+// so it is late, not stuck: starved of the CPU and the cache (bunko design/028 §4.5: back-to-back flash writes on
+// a task of its priority). It stays out (conv_out) and the target is still being written: the submit fails, and the
+// next one joins it before it touches the target or hands the task a new frame.
 #define CONV_WAIT_MS 1000
 static bool conv_join(void)
 {
     if (!s.conv_out) return true;
     if (xSemaphoreTake(s.conv_done, pdMS_TO_TICKS(CONV_WAIT_MS)) != pdTRUE) {
         ESP_LOGE(TAG, "the frame's conversion did not end within %d ms", CONV_WAIT_MS);
-        s.up = false;
         return false;
     }
     s.conv_out = false;
@@ -473,6 +474,11 @@ esp_err_t kiban_panel_submit(const uint8_t *fb, size_t stride, kiban_rect_t r, k
     s_acc = (typeof(s_acc)){0};
     esp_err_t err = ESP_OK;
     atomic_store(&s_busy, true);
+    // A late conversion of an earlier submit (conv_join) still writes the target: wait for it first.
+    if (s.conv_out && !conv_join()) {
+        err = ESP_ERR_TIMEOUT;
+        goto out;
+    }
     // Diagnostics (design/005 §8): the expander's real outputs against kiban's shadow, once per submit; compared
     // only, never written back.
     uint16_t real = 0, shadow = 0;

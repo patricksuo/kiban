@@ -217,6 +217,7 @@ esp_err_t plus_pwr_init(i2c_master_bus_handle_t bus)
     dc.device_address = PLUS_I2C_TPS;
     esp_err_t err = i2c_master_bus_add_device(bus, &dc, &s_tps);
     if (err != ESP_OK) return err;
+    kiban_i2c_know(s_tps, PLUS_I2C_TPS);   // its failures logged with its address
     s_lock = xSemaphoreCreateMutex();
     if (!s_lock) return ESP_ERR_NO_MEM;
     const esp_timer_create_args_t ta = {.callback = guard_cb, .name = "plus_guard"};
