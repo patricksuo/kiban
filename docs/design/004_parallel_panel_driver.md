@@ -416,6 +416,31 @@ set already at the first poll (≤ 0.44 ms), TMST_VALUE = 24 °C (signed °C, DS
 26.1–26.6 °C; INT2 EOC set (DS §8.3.11). So the BQ27220 fallback is not needed; it stays the proxy only if a read
 fails. Reading INT2 here clears it (DS §8.3.10).
 
+### 4.6 Internal-flash writes (`kiban/flash_guard.h`)
+
+An erase or a write of the internal flash through ESP-IDF's `spi_flash` disables the cache that code in flash and
+the frames in PSRAM are reached through, and holds the other core, for the length of the operation; a run's phases
+are computed on both cores from PSRAM each 11.8 ms slot, so such an operation during a scan leaves phases late and
+the glass half-driven (grey, ghosts of the previous image, vertical streaks). Measured on the test unit with a
+product's image copy into the other app slot (2.8 MB, no network) while turning pages `[measured]`: one DU had
+2 late phases, slot ready max 45.0 ms (normal ≈ 10.9 ms), gen max 20.7 / 32.4 ms, power-up 725 ms (normal 42);
+the glass showed both pages greyed.
+
+The guard: one recursive mutex. `run_quiet()` holds it from the first check of the rails to the rails verified off,
+for every run of a submit; a product holds it around each internal-flash operation (`kiban_flash_write_begin()` /
+`_end()`), one bounded chunk at a time (one 4 KB sector or write, or one 64 KB erase step), so a refresh waits for
+at most one chunk before it powers up (`kiban_panel_stats_t.flash_wait_ms`) and a writer waits for at most one run.
+Flash reads stop the cache as well and are guarded the same way. On the E-Ink 4 the calls do nothing. A product's
+emergency path that resets right after (a slot switch on held keys) may skip it.
+
+With the guard, the same copy while turning pages: 8 refreshes, every one late 0, flash wait 11–195 ms; a firmware
+self-update of 2.8 MB (download 54 s): 7 refreshes, all late 0, flash wait 0–238 ms `[measured]`. The pages turned
+slowly during the copy (one turn 1.85 s, a page layout 3.6 s): a copy that writes back to back keeps the cache off
+most of the time for every task in flash or PSRAM, with or without the guard `[measured]`.
+
+The vendor firmware of this board serialises its whole waveform with flash writes through one recursive mutex in
+the same way (its OTA and resource writes per call, every public NVS call wrapped at link time) `[source]`.
+
 ## 5. API
 
 ### 5.0 Roles of `panel.h` and `epd.h`

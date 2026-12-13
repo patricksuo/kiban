@@ -75,6 +75,7 @@ typedef struct {
     uint16_t gen_us_max[2], gen_us_mean[2];
     uint16_t sync_us_max[2];
     uint16_t lut_us_max, check_us_max;
+    uint16_t flash_wait_ms;     // waited for an internal-flash write to end before the runs (flash_guard.h)
 } kiban_panel_stats_t;
 
 // Requires kiban_board_init(). Allocates everything the driver uses, once (PSRAM about 1.25 MB, internal about

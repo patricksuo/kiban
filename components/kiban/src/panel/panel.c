@@ -25,6 +25,7 @@
 #include "plus_engine.h"
 #include "plus_pins.h"
 #include "plus_power.h"
+#include "flash_guard_internal.h"
 #include "plus_waveforms.h"
 
 static const char *TAG = "kiban.panel";
@@ -267,9 +268,15 @@ static esp_err_t run_one(const plus_wf_t *wf, uint16_t y0, uint16_t y1, uint16_t
 static esp_err_t run_quiet(const plus_wf_t *wf, uint16_t y0, uint16_t y1, uint16_t col0, uint16_t col1,
                            uint32_t timeout_ms, kiban_panel_stats_t *o)
 {
+    // No internal-flash operation during the run (flash_guard.h): at most one writer's chunk to wait for here.
+    const int64_t w0 = esp_timer_get_time();
+    kiban_flash_guard_take();
+    const uint32_t waited = (uint32_t)((esp_timer_get_time() - w0 + 500) / 1000);
+    o->flash_wait_ms = (uint16_t)(o->flash_wait_ms + (waited > 0xFFFF ? 0xFFFF : waited));
     atomic_store(&s_quiet, true);
     const esp_err_t err = run_one(wf, y0, y1, col0, col1, timeout_ms, o);
     atomic_store(&s_quiet, false);
+    kiban_flash_guard_give();
     return err;
 }
 
