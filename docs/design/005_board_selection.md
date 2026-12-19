@@ -407,6 +407,21 @@ manabu stays an E-Ink 4 build.
     not the cause. Earlier idle recordings of this unit (before kiban v0.6.1's voltage gate) show none
     `[measured, the session's logs]`; whether the gate's stopped-charging state, the full battery or the USB host
     matters is not known. Cause still open; no recovery step added.
+  - Read against the BQ27220's documents (2026-12-19; datasheet SLUSCB7A §7.3.1.2–7.3.1.4, TRM SLUUBD4A §3.7,
+    §5.1.2, §5.5.2, §5.9.54–55, §6.3, §8.2.2 `[source]`, TI's HTML viewer): the gauge's I2C engine "releases both
+    SDA and SCL if the I2C bus is held low for 2 seconds"; in SLEEP "a short ≤ 100-µs clock stretch occurs on all
+    I2C traffic", addressed to the gauge or not (in NORMAL ≤ 4 ms, only in its own packets); SLEEP is entered by
+    itself when Current() is below Sleep Current with Operation Config A [SLEEP] set (default 1), the gauge then
+    measuring every 20 s; BatteryStatus() bit 12 is SLEEP. Packets to the gauge need 66 µs of free bus between
+    them, 1-byte writes above 100 kHz, and standard commands at most twice a second. On the unit
+    (bunko 0.3.22's start on USB, the cell full, 0 mA, charging stopped by the gate): BatteryStatus `0x5268` =
+    OCVCOMP, SLEEP, FC, TCA, OCVGD, BATTPRES `[measured]`; three more runs that day in the first 315 s of a console
+    session (2,022–2,042 ms each, the first failure an expander read), none in the 6 min after, none of them at the
+    minute's battery poll. So the 2 s is the gauge's own figure and the gauge was in SLEEP, the one mode in which it
+    holds the clock in other devices' packets; **the gauge holding SCL until its own time-out is the likely
+    mechanism** `[inference]`: no run has been recorded with the SLEEP bit read at its start, none with the gauge
+    out of SLEEP for comparison, and what makes a ≤ 100 µs stretch become a held line is not known. The bus runs at
+    400 kHz with the driver's default SCL time-out (`board/eink4/board.c`). Sleep Current's default was not found.
 - USB drive mode on the Plus (2026-12-06): `kiban_usb` runs TinyUSB mass storage on the S31's high-speed OTG controller
   with its UTMI PHY (TinyUSB sets it up; esp_tinyusb 2.4.0 supports the S31), full- and high-speed configuration
   descriptors (MSC endpoints 64 / 512 B); the USB-C port is switched by GPIO36 through `kiban_board_usb_route_otg()`
