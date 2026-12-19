@@ -422,6 +422,16 @@ manabu stays an E-Ink 4 build.
     mechanism** `[inference]`: no run has been recorded with the SLEEP bit read at its start, none with the gauge
     out of SLEEP for comparison, and what makes a ≤ 100 µs stretch become a held line is not known. The bus runs at
     400 kHz with the driver's default SCL time-out (`board/eink4/board.c`). Sleep Current's default was not found.
+  - The gauge's SLEEP bit beside the runs (2026-12-19, bunko 0.3.22, 30 min idle at the library on USB, the cell
+    full, charging stopped by the gate; the console's `pwr mark` every 30 s and right after a run) `[measured]`:
+    BatteryStatus `0x5268` (SLEEP set), 4149 mV and 0 mA in all 61 readings that answered; four runs (2,022–2,042 ms,
+    28–31 failures each; 82 s, 507 s and 1,025 s apart), the reading 0.15–0.25 s after each run's end the same
+    `0x5268`; a gauge read inside a run fails like every other transfer. Eight runs (226 failed transfers) in the 61 min since that start,
+    most of it without a console command. So every run seen was with the gauge in SLEEP, and this state has no
+    reading out of SLEEP to set against it: the comparison (the gauge kept out of SLEEP by a load, on battery, the
+    counters read after the cable is back) has not been run. The gauge is read four commands in a row once a
+    minute (`kiban_gauge_read_basic`), above the documents' two standard commands a second; the runs do not fall
+    on those reads.
 - USB drive mode on the Plus (2026-12-06): `kiban_usb` runs TinyUSB mass storage on the S31's high-speed OTG controller
   with its UTMI PHY (TinyUSB sets it up; esp_tinyusb 2.4.0 supports the S31), full- and high-speed configuration
   descriptors (MSC endpoints 64 / 512 B); the USB-C port is switched by GPIO36 through `kiban_board_usb_route_otg()`
