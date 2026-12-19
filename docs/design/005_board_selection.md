@@ -432,6 +432,15 @@ manabu stays an E-Ink 4 build.
     counters read after the cable is back) has not been run. The gauge is read four commands in a row once a
     minute (`kiban_gauge_read_basic`), above the documents' two standard commands a second; the runs do not fall
     on those reads.
+  - **On battery, the gauge out of SLEEP, it still occurs** (2026-12-19, the same start; bunko's `pwr plan 20 0 3`,
+    the cable out for 34 min: 20 min at the library, then a book open, the gauge sampled every 10 s to the card)
+    `[measured]`: BatteryStatus `0x4268` / `0x4269` at the marks (SLEEP clear), −39 to −40 mA throughout; the
+    failure count went from 279 to 307, one run of 28, and one sample failed, 6.7 min into the book phase with
+    −39 mA before and after it. So SLEEP is not needed for a run, and "the gauge's ≤ 100 µs stretch in other
+    devices' packets" does not explain this one. The rate may differ: 1 run in 34 min here against 8 in 61 min in
+    SLEEP on USB (about 4.5 expected in 34 min at that rate; one sample each, not a finding). What stays: the 2 s
+    is the BQ27220's documented bus time-out `[source]`, and which device holds SCL is still not shown. Not tried:
+    the gauge's own reads spaced as its documents ask, a run with no gauge reads at all, a probe on SCL.
 - USB drive mode on the Plus (2026-12-06): `kiban_usb` runs TinyUSB mass storage on the S31's high-speed OTG controller
   with its UTMI PHY (TinyUSB sets it up; esp_tinyusb 2.4.0 supports the S31), full- and high-speed configuration
   descriptors (MSC endpoints 64 / 512 B); the USB-C port is switched by GPIO36 through `kiban_board_usb_route_otg()`
