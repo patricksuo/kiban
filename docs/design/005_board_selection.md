@@ -414,7 +414,7 @@ manabu stays an E-Ink 4 build.
     itself when Current() is below Sleep Current with Operation Config A [SLEEP] set (default 1), the gauge then
     measuring every 20 s; BatteryStatus() bit 12 is SLEEP. Packets to the gauge need 66 µs of free bus between
     them, 1-byte writes above 100 kHz, and standard commands at most twice a second. On the unit
-    (bunko 0.3.22's start on USB, the cell full, 0 mA, charging stopped by the gate): BatteryStatus `0x5268` =
+    (bunko 0.3.22's start on USB, the cell at 4.15 V, 0 mA): BatteryStatus `0x5268` =
     OCVCOMP, SLEEP, FC, TCA, OCVGD, BATTPRES `[measured]`; three more runs that day in the first 315 s of a console
     session (2,022–2,042 ms each, the first failure an expander read), none in the 6 min after, none of them at the
     minute's battery poll. So the 2 s is the gauge's own figure and the gauge was in SLEEP, the one mode in which it
@@ -423,7 +423,8 @@ manabu stays an E-Ink 4 build.
     out of SLEEP for comparison, and what makes a ≤ 100 µs stretch become a held line is not known. The bus runs at
     400 kHz with the driver's default SCL time-out (`board/eink4/board.c`). Sleep Current's default was not found.
   - The gauge's SLEEP bit beside the runs (2026-12-19, bunko 0.3.22, 30 min idle at the library on USB, the cell
-    full, charging stopped by the gate; the console's `pwr mark` every 30 s and right after a run) `[measured]`:
+    at 4.15 V and 0 mA with charging enabled: the voltage gate does not act below 4250 mV and logged nothing in
+    this start, so it is the charger that is idle; the console's `pwr mark` every 30 s and right after a run) `[measured]`:
     BatteryStatus `0x5268` (SLEEP set), 4149 mV and 0 mA in all 61 readings that answered; four runs (2,022–2,042 ms,
     28–31 failures each; 82 s, 507 s and 1,025 s apart), the reading 0.15–0.25 s after each run's end the same
     `0x5268`; a gauge read inside a run fails like every other transfer. Eight runs (226 failed transfers) in the 61 min since that start,
