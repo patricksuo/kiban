@@ -439,8 +439,33 @@ manabu stays an E-Ink 4 build.
     −39 mA before and after it. So SLEEP is not needed for a run, and "the gauge's ≤ 100 µs stretch in other
     devices' packets" does not explain this one. The rate may differ: 1 run in 34 min here against 8 in 61 min in
     SLEEP on USB (about 4.5 expected in 34 min at that rate; one sample each, not a finding). What stays: the 2 s
-    is the BQ27220's documented bus time-out `[source]`, and which device holds SCL is still not shown. Not tried:
-    the gauge's own reads spaced as its documents ask, a run with no gauge reads at all, a probe on SCL.
+    is the BQ27220's documented bus time-out `[source]`, and which device holds SCL is still not shown.
+  - **With no gauge command on the bus, it still occurs** (2026-12-19/20; a build of bunko 0.3.22 against this
+    tree with a switch in `g16()` that is not in the tree: every gauge command refused before the bus, or held
+    to at least 550 ms after the one before it; the unit idle at the library on USB, full, 0 mA; four phases of
+    40 min in one start, the failure counter read once a minute through the console) `[measured]`:
+
+    | Phase | Gauge reads | Runs | Failed transfers |
+    |---|---|---|---|
+    | 1 | none (40 polls refused, no reading logged) | 11 | 295 |
+    | 2 | as built | 6 | 158 |
+    | 3 | 550 ms apart (40 readings logged) | 3 | 80 |
+    | 4 | as built | 8 | 213 |
+
+    All 28 runs began with a time-out on an expander (`0x20`) read, 26–27 failures each. So reading the gauge
+    is not what starts a run. The runs cluster (phase 2: six in its first 14 min, none in the next 26), so 3
+    with the reads spaced against 6 and 8 as built is not a finding. A gauge that is never addressed can still
+    hold SCL (its engine follows every packet on the bus) `[inference]`, so this does not clear the gauge as the
+    holder.
+  - **At 100 kHz it did not occur in 80 min** (2026-12-20; the same build with the bus speed set to 100,000 Hz
+    in `board/eink4/board.c`, not in the tree; the same state: idle at the library on USB, full, 0 mA, gauge
+    reads as built, the counter read once a minute) `[measured]`: 0 failed transfers, no time-out line, 80
+    battery readings. At 400 kHz the four 40-min phases above had 11, 6, 3 and 8 runs (28 in 160 min). One
+    start, 80 min, the speed not measured on the wire; on battery at 400 kHz 34 min held one run. So the bus
+    speed, or the edge timing that goes with it on the internal pull-ups, takes part in it `[inference]`; the
+    BQ27220's documents ask for single-byte writes and 66 µs between its packets above 100 kHz `[source]`.
+    The tree still runs this board at 400 kHz. Not tried: 100 kHz over days of use and on battery, a probe on
+    SCL, external pull-ups.
 - USB drive mode on the Plus (2026-12-06): `kiban_usb` runs TinyUSB mass storage on the S31's high-speed OTG controller
   with its UTMI PHY (TinyUSB sets it up; esp_tinyusb 2.4.0 supports the S31), full- and high-speed configuration
   descriptors (MSC endpoints 64 / 512 B); the USB-C port is switched by GPIO36 through `kiban_board_usb_route_otg()`
