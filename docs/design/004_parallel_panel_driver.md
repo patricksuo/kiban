@@ -393,6 +393,13 @@ sleeps; `plus_pwr_down` waits for it to stop answering (bound 1 s) and reports t
   equal numbers of white and black push frames (balanced by construction), then GC16 from white. The vendor
   recovers the same way, clear then GC16 (`epd_refresh.cc:370-388`). Recovery counts (S8): 2 × (15 black, 15 white) push frames, then GC16 white → white. A caller
   cannot cancel a running waveform.
+- **A settled glass at boot** (`kiban_panel_config_t.glass_settled`, default false; user, 2026-12-26). After an orderly
+  power-off the glass holds a whole image, only not one kiban knows. A product that knows this (the reset reason is
+  power-on) sets it, and the first submit runs GC16 white → white and the image, without the push frames: that
+  transition takes every pixel to black (18 pushes), then to white (17), the same drive whatever it showed
+  `[source: tables, counted]`. On the glass, starts after power-offs with a picture shown: no trace of it (user,
+  2026-12-26) `[measured]`. It holds for the first submit only; a failure of it, and any later abort, get the full
+  recovery. A crash, a watchdog or a restart can cut a refresh: leave it false there.
 - **Reset while the rails are up** (panic, watchdog, brownout). **The TCA9555 keeps its outputs and configuration
   across an ESP reset** `[measured]`: with WAKEUP left high, both a system software reset without shutdown
   handlers and esptool's reset into download mode followed by a USB reset booted the app with P02 still high and

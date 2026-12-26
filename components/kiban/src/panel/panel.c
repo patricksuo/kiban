@@ -59,6 +59,7 @@ static struct {
     uint8_t *glass, *target, *buf[2];
     int64_t *ts;
     bool glass_valid;
+    bool settled;                  // the first submit only: cfg.glass_settled
     uint8_t map[16];               // product ink -> waveform level
     uint8_t mono;                  // FAST: ink >= mono is full ink
     kiban_panel_stats_t last;
@@ -357,6 +358,7 @@ esp_err_t kiban_panel_init(const kiban_panel_config_t *cfg)
     if (!c.worker_prio) c.worker_prio = configMAX_PRIORITIES - 2;
     if (c.vcom_mv < 1000 || c.vcom_mv > 3000) return ESP_ERR_INVALID_ARG;   // vendor bounds, VB/config.h:21-22
     s.cfg = c;
+    s.settled = c.glass_settled;
     s.worker_core = c.worker_on_core0 ? 0 : 1;
 
     for (int i = 0; i < PUSH_PHASES; i++)
@@ -492,13 +494,16 @@ esp_err_t kiban_panel_submit(const uint8_t *fb, size_t stride, kiban_rect_t r, k
     else if (ce != ESP_OK) ESP_LOGW(TAG, "expander check read failed: %s", esp_err_to_name(ce));
 
     if (!s.glass_valid) {
-        // Unknown glass (after init or an abort): S8's recovery, then the whole frame with CLEAN.
+        // Unknown glass (after init or an abort): S8's recovery, then the whole frame with CLEAN. A settled glass
+        // (cfg.glass_settled) without the push frames: GC16's white -> white alone takes every pixel to black and
+        // back, the same drive whatever it showed.
         o.recovered = true;
         mode = KIBAN_PANEL_CLEAN;
         x0 = 0; y0 = 0; x1 = W; y1 = H;
         memset(s.glass, 0xFF, IMG_BYTES);
         memset(s.target, 0xFF, IMG_BYTES);
-        err = run_quiet(&s_push_wf, 0, 0, 0, 0, timeout_ms, &o);
+        if (!s.settled) err = run_quiet(&s_push_wf, 0, 0, 0, 0, timeout_ms, &o);
+        s.settled = false;   // whatever comes of this submit: the next unknown glass gets the full recovery
         if (err == ESP_OK) err = run_quiet(&plus_wf_gc16, 0, 0, 0, 0, timeout_ms, &o);
         if (err != ESP_OK) goto out;
     }
