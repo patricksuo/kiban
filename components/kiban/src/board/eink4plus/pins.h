@@ -12,6 +12,17 @@
 #define KIBAN_PIN_USB_SW      36   // ANA_SW: high = USB-C on USB-Serial/JTAG, low = OTG/HS PHY (research/005)
 #define KIBAN_PIN_TOP_KEY     61   // BOOT strap, low = pressed, no board pull-up: internal pull-up required [measured]
 
+// Bluetooth audio module: I2S slave + AT UART [source] config.h:112-119, metalio_e_ink4_plus_board.cc:119 (UART1).
+#define KIBAN_AUDIO_PIN_BCLK   42
+#define KIBAN_AUDIO_PIN_WS     43
+#define KIBAN_AUDIO_PIN_DOUT   44
+#define KIBAN_AUDIO_PIN_DIN    45
+#define KIBAN_AUDIO_UART_TX    39
+#define KIBAN_AUDIO_UART_RX    38
+#define KIBAN_AUDIO_UART_PORT  UART_NUM_1
+#define KIBAN_AUDIO_MODE_TRIES 3
+#define KIBAN_IOEXP_PA_EN      4    // pin number of KIBAN_IOEXP_P0_AMP_EN, for kiban_ioexp_set()
+
 // TCA9555, port 0 (bit n = P0n). P00..P02 belong to the panel power (src/panel/plus_pins.h).
 #define KIBAN_IOEXP_P0_MOTOR     (1u << 3)   // high = on
 #define KIBAN_IOEXP_P0_AMP_EN    (1u << 4)   // high = amp on; set low only where it is still an input (cold boot)

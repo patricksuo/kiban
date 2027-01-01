@@ -12,6 +12,7 @@
 #include "plus_pins.h"
 #include "plus_power.h"
 #include "ioexp_port.h"
+#include "kiban/audio.h"
 #include "kiban/charger.h"
 #include "kiban/ioexp.h"
 #include "kiban/light.h"
@@ -21,15 +22,16 @@
 
 static const char *TAG = "kiban.power";
 
-esp_err_t kiban_power_quiesce(void) { return ESP_OK; }   // amp and touch sleep are not ours yet (§3)
+esp_err_t kiban_power_quiesce(void) { return kiban_audio_amp(false); }   // touch sleep is not ours yet (§3)
 
-// Front light off (both pins low, as the vendor before cutting its standby rails and before the power-off pulse
+// Audio closed (amplifier off, I2S and UART released), front light off (both pins low, as the vendor before cutting its standby rails and before the power-off pulse
 // [source] eink4_plus_power_hw.cc:173, :291; design/007), SD card unmounted (as on the E-Ink 4; the caller closes its
 // own files first), motor off and the panel rails forced off (the caller may not own the panel: forcing is the abort
 // path, design/004 §4.4). Returns the first error of the rails / motor steps (an unmount error is only logged);
 // every step runs.
 esp_err_t kiban_power_prepare(void)
 {
+    kiban_audio_close();
     kiban_light_off();
     plus_light_force_low();   // also when the light's lock is not there (board init did not finish)
     const esp_err_t sd = kiban_sd_unmount();

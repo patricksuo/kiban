@@ -63,7 +63,7 @@ components/kiban/
   src/                    drivers for chips both boards carry: i2c_dev, ioexp (TCA9555), sensors (BQ27220,
                           PCF8563, SC7A20H), charger (CX25601N), battery, battery_soc; front ends of keys and haptic
   src/board/eink4/        board.c, pins.h, epd.c, touch (CST816S), sdcard, audio, power, key and motor back ends
-  src/board/eink4plus/    board.c, pins.h, touch (FT6336U), power, key and motor back ends, stubs (§3)
+  src/board/eink4plus/    board.c, pins.h, touch (FT6336U), power, key and motor back ends
   src/panel/              Plus panel driver (004)
 ```
 
@@ -126,7 +126,7 @@ which include `kiban/epd.h` without `sdkconfig.h`, building.
 | `epd.h` | yes | no | |
 | `power.h` | as today | light sleep; `kiban_power_usb_poll()` from the charger's VBUS bit; `kiban_power_prepare()` stops the motor only; no deep sleep, no power-off (§4.5) | |
 | `sdcard.h` | 1-bit | yes (since 2026-12-05, §8), raw access too (2026-12-06, USB drive mode) | SDMMC slot 0 through the IOMUX, 4-bit: CLK 24, CMD 25, D0–D3 20–23 `[source]` (= the S31's slot-0 IOMUX pins); internal pull-ups; no power-enable, card-detect or LDO line |
-| `audio.h` | BT module | later | same scheme `[source]`: I²S BCLK 42 / WS 43 / DOUT 44 / DIN 45, AT UART TX 39 / RX 38, amp enable P04, amp and BT on rail P14 |
+| `audio.h` | BT module | yes (`src/audio.c`, both boards) | same scheme `[source]`: I²S BCLK 42 / WS 43 / DOUT 44 / DIN 45, AT UART TX 39 / RX 38, amp enable P04, amp and BT on rail P14 |
 | `kiban_usb` | as today | yes (2026-12-06, §8): high-speed OTG + UTMI PHY, port switched by GPIO36 (`kiban_board_usb_route_otg`) | the vendor runs the USB SD reader on the S31's high-speed UTMI port, switched by GPIO36 `[source]` |
 | `light.h` (front light) | `kiban_light_present()` false, the rest `ESP_ERR_NOT_SUPPORTED` | yes (design/007): LEDC PWM, duty capped at the vendor's 10 %, off in `kiban_power_prepare()`, on restart and around light sleep; on, off and the two channels seen on the device `[measured]` 2026-12-08 | GPIO6 cool, GPIO7 warm (YX6016N EN / PWM, high = on) `[source]`, `[measured]` by eye; vendor caps duty at 10 % `[source]`, kept (user) |
 | camera, 4G modem | — | not planned | |
@@ -136,7 +136,7 @@ which include `kiban/epd.h` without `sdkconfig.h`, building.
 - Functions that return `esp_err_t` exist and return `ESP_ERR_NOT_SUPPORTED`, so a product builds unchanged.
   `kiban_usb` follows the same rule on the Plus instead of its `#error`.
 - Functions that cannot report an error (`kiban_power_deep_sleep()` and `kiban_power_off_for()`, both noreturn;
-  `kiban_sd_card()`, `kiban_sd_mount_point()`, the audio frame counters) are **not declared** on the Plus until
+  `kiban_sd_card()`, `kiban_sd_mount_point()`) are **not declared** on the Plus until
   their round. A product that calls them gets a compile error at exactly the place where it must choose what to do
   on the Plus. In bunko that is the sleep path (§5).
 
@@ -168,7 +168,7 @@ which include `kiban/epd.h` without `sdkconfig.h`, building.
 |---|---|---|
 | P00–P02 | TPS65185 VCOM_CTRL, PWRUP, WAKEUP | the panel driver's (004) |
 | P03 | motor | `haptic.h` |
-| P04 | amp enable | not touched (audio round) |
+| P04 | amp enable | low at every boot; switched by `audio.c` only |
 | P05 | camera / screen rail | **turned on if off, never turned off.** The stock firmware drives it high at every boot (`VD/panel/epd_board_adapter.c:196-197`). After a real power cut the expander resets to all inputs, so a driver that never writes P05 would leave the panel dark at the next boot. After turning it on, wait the vendor's settle time (80 ms) before the first refresh. 004 §4.2 refers here. |
 | P12 | touch / modem / camera reset | not touched |
 | P13 | power-off pulse line | not touched (§4.5) |

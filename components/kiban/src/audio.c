@@ -1,8 +1,13 @@
-// BT audio module driver. Sequence and I2S format from the vendor firmware (MIT,
-// CloudZao/Metalio-E-INK4 @d12f481): boards/common/audio/bt_audio_codec.cc:20-63,100 (I2S0 slave,
-// 32-bit stereo, 16 kHz), display/screen/bluetooth_screen/bluetooth_uart.cc:190-196 (AT+RX=2,
-// 700 ms, AT+MODE=1), boards/metalio-e-ink-4/periph/metalio_board_periph.cc:28 (UART2 115200),
-// boards/metalio-e-ink-4/config.h:9-20 (pins). Unlike the vendor code every wait is bounded.
+// BT audio module driver, both boards: the same module scheme on other pins (each board's pins.h: pins, UART port,
+// amplifier bit, tries). Sequence and I2S format from the vendor firmware (MIT, CloudZao/Metalio-E-INK4 @d12f481):
+// boards/common/audio/bt_audio_codec.cc:20-63,100 (I2S0 slave, 32-bit stereo, 16 kHz),
+// display/screen/bluetooth_screen/bluetooth_uart.cc:190-196 (AT+RX=2, 700 ms, AT+MODE=1),
+// boards/metalio-e-ink-4/periph/metalio_board_periph.cc:28 (UART2 115200), boards/metalio-e-ink-4/config.h:9-20
+// (pins). The Plus: CloudZao/Metalio-E-INK4-Plus @2742932 boards/common/audio/bluetooth/bt_audio_codec.cc (the same
+// format), boards/metalio-e-ink4-plus/config.h:112-119 (pins), docs/ble_chip-audio-protocol.en.md §3 (the mode asked
+// for again when it is not confirmed). Unlike the vendor code every wait is bounded.
+// The Plus's module may keep the panel's calibration in its own storage, and its rail is the modem's as well: only
+// the mode is set here, never AT+WDATA / AT+FLUSHDATA, and the rail is not switched.
 #include "kiban/audio.h"
 
 #include <string.h>
@@ -19,7 +24,7 @@
 #include "pins.h"
 
 static const char *TAG = "kiban.audio";
-#define UART_PORT UART_NUM_2
+#define UART_PORT KIBAN_AUDIO_UART_PORT
 #define CHUNK_FRAMES 256
 
 static i2s_chan_handle_t s_tx, s_rx;
@@ -72,7 +77,9 @@ static esp_err_t send_line(const char *cmd)
 
 esp_err_t kiban_audio_amp(bool on)
 {
+#ifdef KIBAN_IOEXP_PA_SWITCH
     if (on) ESP_RETURN_ON_ERROR(kiban_ioexp_set(KIBAN_IOEXP_PA_SWITCH, false), TAG, "pa switch");
+#endif
     return kiban_ioexp_set(KIBAN_IOEXP_PA_EN, on);
 }
 
@@ -125,12 +132,16 @@ esp_err_t kiban_audio_open(uint32_t wait_ms, kiban_audio_line_cb_t cb, void *ctx
         s_buf = heap_caps_malloc(CHUNK_FRAMES * 2 * sizeof(int32_t), MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA);
         ESP_RETURN_ON_FALSE(s_buf, ESP_ERR_NO_MEM, TAG, "buffer");
     }
-    uart_flush_input(UART_PORT);
-    send_line("AT+RX=2");
-    pump_lines(700, NULL);
-    send_line("AT+MODE=1");
-    const bool ok = pump_lines(wait_ms, "SET MODE 1");
-    if (!ok) ESP_LOGW(TAG, "module did not confirm SET MODE 1 within %lu ms", (unsigned long)wait_ms);
+    bool ok = false;
+    for (int i = 0; i < KIBAN_AUDIO_MODE_TRIES && !ok; i++) {
+        uart_flush_input(UART_PORT);
+        send_line("AT+RX=2");
+        pump_lines(700, NULL);
+        send_line("AT+MODE=1");
+        ok = pump_lines(wait_ms, "SET MODE 1");
+        if (!ok) ESP_LOGW(TAG, "module did not confirm SET MODE 1 within %lu ms (try %d of %d)", (unsigned long)wait_ms,
+                          i + 1, KIBAN_AUDIO_MODE_TRIES);
+    }
     return ok ? ESP_OK : ESP_ERR_TIMEOUT;
 }
 

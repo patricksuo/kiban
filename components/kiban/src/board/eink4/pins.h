@@ -48,6 +48,8 @@
 #define KIBAN_AUDIO_PIN_DIN    17
 #define KIBAN_AUDIO_UART_TX    48
 #define KIBAN_AUDIO_UART_RX    47
+#define KIBAN_AUDIO_UART_PORT  UART_NUM_2
+#define KIBAN_AUDIO_MODE_TRIES 1
 
 // CST816S touch controller.
 #define KIBAN_TOUCH_ADDR 0x15

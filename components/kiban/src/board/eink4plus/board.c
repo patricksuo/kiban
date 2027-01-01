@@ -120,8 +120,8 @@ esp_err_t kiban_board_init(const kiban_board_cfg_t *cfg)
     if (!cam_scr_on)
         ESP_RETURN_ON_ERROR(kiban_ioexp_port_update(0, KIBAN_IOEXP_P0_CAM_SCR, KIBAN_IOEXP_P0_CAM_SCR), TAG, "P05 level");
     // P04 (amp enable) low before anything can power the amp: after a real power cut the TCA9555 comes up with
-    // every pin an input pulled high by its internal 100 kOhm pull-ups (datasheet), i.e. the amp enabled. kiban does
-    // not drive audio yet, so the amp is off at every boot.
+    // every pin an input pulled high by its internal 100 kOhm pull-ups (datasheet), i.e. the amp enabled. After
+    // a reset in the middle of playing it may be on. Off at every boot; audio.c switches it.
     ESP_RETURN_ON_ERROR(kiban_ioexp_port_update(0, KIBAN_IOEXP_P0_AMP_EN, 0), TAG, "P04 low");
     // P00..P05 outputs (a cold boot leaves every expander pin an input); P06, P07 keep their direction. If the rails
     // could not be forced off, P00..P02 keep their direction: making them outputs could drive a high latch.
